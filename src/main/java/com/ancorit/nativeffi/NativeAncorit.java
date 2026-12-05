@@ -24,6 +24,7 @@ public final class NativeAncorit {
 
   private static final MethodHandle ANNOTATE;
   private static final MethodHandle LOCATE;
+  private static final MethodHandle LOCATE_MANY;
   private static final MethodHandle FREE;
 
   static {
@@ -35,6 +36,9 @@ public final class NativeAncorit {
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     LOCATE = linker.downcallHandle(
         lib.find("ancorit_locate").orElseThrow(),
+        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    LOCATE_MANY = linker.downcallHandle(
+        lib.find("ancorit_locate_many").orElseThrow(),
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     FREE = linker.downcallHandle(
         lib.find("ancorit_free").orElseThrow(),
@@ -66,7 +70,7 @@ public final class NativeAncorit {
   }
 
   /**
-   * Locate {@code context} against generic units and return matching locations.
+   * Locate {@code context} against generic units (block-level bbox).
    *
    * @param unitsJson units in the same shape as {@link #annotate}:
    *     {@code [{"text","kind","source_index", ...kind-specific fields}]}
@@ -74,13 +78,57 @@ public final class NativeAncorit {
    * @return a JSON array of matches, each {@code {"kind","source_index","score","text", ...location fields}}
    */
   public static String locate(String unitsJson, String context) {
+    return locate(unitsJson, context, "");
+  }
+
+  /**
+   * Locate {@code context} against generic units, with a {@code value} for
+   * sub-block precision. When {@code value} is non-empty and the unit is a bbox,
+   * each match additionally carries {@code value_top/value_left/value_bottom/value_right}
+   * (a character-proportional estimate).
+   *
+   * @param unitsJson units in the same shape as {@link #annotate}
+   * @param context the LLM-extracted verbatim context (disambiguation)
+   * @param value   the extracted value to pin-point inside the matched block; empty for block-level
+   * @return a JSON array of matches
+   */
+  public static String locate(String unitsJson, String context, String value) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
+      MemorySegment val = arena.allocateUtf8String(value);
 
-      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx);
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val);
       if (result.address() == 0) {
-        throw new IllegalArgumentException("ancorit_locate failed (bad units JSON or empty context?)");
+        throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
+      }
+      try {
+        return result.reinterpret(1024 * 1024).getUtf8String(0);
+      } finally {
+        FREE.invokeExact(result);
+      }
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (Throwable t) {
+      throw new RuntimeException(t);
+    }
+  }
+
+  /**
+   * Batch locate: {@code [{"context":"...","value":"..."}]} against generic units.
+   *
+   * @param unitsJson   units in the same shape as {@link #annotate}
+   * @param queriesJson {@code [{"context","value"}]} (value optional)
+   * @return {@code [{"context","value","matches":[...]}]}
+   */
+  public static String locateMany(String unitsJson, String queriesJson) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment units = arena.allocateUtf8String(unitsJson);
+      MemorySegment queries = arena.allocateUtf8String(queriesJson);
+
+      MemorySegment result = (MemorySegment) LOCATE_MANY.invokeExact(units, queries);
+      if (result.address() == 0) {
+        throw new IllegalArgumentException("ancorit_locate_many failed (bad JSON?)");
       }
       try {
         return result.reinterpret(1024 * 1024).getUtf8String(0);
@@ -109,7 +157,16 @@ public final class NativeAncorit {
           {"text":"现居地：广州市 电话：18665020931","bbox":{"x":52.0,"y":120.0,"width":366.0,"height":45.0}}
         ]}}]}""";
     String adapted = com.ancorit.ocr.PaddleOcr.toUnitsJson(paddleJson);
-    System.out.println("units: " + adapted);
-    System.out.println(locate(adapted, "广州市"));
+
+    // block-level: context only
+    System.out.println("block: " + locate(adapted, "广州市"));
+    // value-level: context disambiguates, value pin-points inside the block
+    System.out.println("value: " + locate(adapted, "现居地：广州市 电话：18665020931", "广州市"));
+    // batch: [{context, value}, ...]
+    System.out.println("batch: " + locateMany(adapted, """
+        [
+          {"context":"陈翔","value":"陈翔"},
+          {"context":"现居地：广州市 电话：18665020931","value":"电话"}
+        ]"""));
   }
 }
