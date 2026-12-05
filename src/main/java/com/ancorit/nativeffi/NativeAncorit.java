@@ -23,6 +23,7 @@ public final class NativeAncorit {
   private static final String LIB_PATH = "/Users/pokersu/Projects/ancorit/anchorit-java/libanchorit_rs.dylib";
 
   private static final MethodHandle ANNOTATE;
+  private static final MethodHandle LOCATE;
   private static final MethodHandle FREE;
 
   static {
@@ -31,6 +32,9 @@ public final class NativeAncorit {
     SymbolLookup lib = SymbolLookup.loaderLookup();
     ANNOTATE = linker.downcallHandle(
         lib.find("ancorit_annotate").orElseThrow(),
+        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    LOCATE = linker.downcallHandle(
+        lib.find("ancorit_locate").orElseThrow(),
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     FREE = linker.downcallHandle(
         lib.find("ancorit_free").orElseThrow(),
@@ -61,6 +65,34 @@ public final class NativeAncorit {
     }
   }
 
+  /**
+   * Locate {@code context} against a PaddleOCR JSON and return matching block bboxes.
+   *
+   * @param ocrJson PaddleOCR result JSON
+   * @param context the LLM-extracted verbatim context to locate
+   * @return a JSON array like {@code [{"top":72,"left":58,"bottom":110,"right":137,"page":0,"score":2,"text":"陈翔"}]}
+   */
+  public static String locate(String ocrJson, String context) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment ocr = arena.allocateUtf8String(ocrJson);
+      MemorySegment ctx = arena.allocateUtf8String(context);
+
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(ocr, ctx);
+      if (result.address() == 0) {
+        throw new IllegalArgumentException("ancorit_locate failed (bad OCR JSON or empty context?)");
+      }
+      try {
+        return result.reinterpret(1024 * 1024).getUtf8String(0);
+      } finally {
+        FREE.invokeExact(result);
+      }
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (Throwable t) {
+      throw new RuntimeException(t);
+    }
+  }
+
   public static void main(String[] args) {
     String unitsJson = """
         [
@@ -68,5 +100,12 @@ public final class NativeAncorit {
           {"text": "goodbye", "kind": "time", "start_ms": 1500, "end_ms": 2500, "source_index": 1}
         ]""";
     System.out.println(annotate("Hello world. Goodbye.", unitsJson));
+
+    String ocrJson = """
+        {"documents":[{"metadata":{"page_number":1,"blocks":[
+          {"text":"陈翔","bbox":{"x":58.0,"y":72.0,"width":79.0,"height":38.0}},
+          {"text":"现居地：广州市 电话：18665020931","bbox":{"x":52.0,"y":120.0,"width":366.0,"height":45.0}}
+        ]}}]}""";
+    System.out.println(locate(ocrJson, "广州市"));
   }
 }
