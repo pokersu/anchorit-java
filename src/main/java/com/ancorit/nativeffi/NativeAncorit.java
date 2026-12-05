@@ -66,20 +66,21 @@ public final class NativeAncorit {
   }
 
   /**
-   * Locate {@code context} against a PaddleOCR JSON and return matching block bboxes.
+   * Locate {@code context} against generic units and return matching locations.
    *
-   * @param ocrJson PaddleOCR result JSON
+   * @param unitsJson units in the same shape as {@link #annotate}:
+   *     {@code [{"text","kind","source_index", ...kind-specific fields}]}
    * @param context the LLM-extracted verbatim context to locate
-   * @return a JSON array like {@code [{"top":72,"left":58,"bottom":110,"right":137,"page":0,"score":2,"text":"陈翔"}]}
+   * @return a JSON array of matches, each {@code {"kind","source_index","score","text", ...location fields}}
    */
-  public static String locate(String ocrJson, String context) {
+  public static String locate(String unitsJson, String context) {
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment ocr = arena.allocateUtf8String(ocrJson);
+      MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
 
-      MemorySegment result = (MemorySegment) LOCATE.invokeExact(ocr, ctx);
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx);
       if (result.address() == 0) {
-        throw new IllegalArgumentException("ancorit_locate failed (bad OCR JSON or empty context?)");
+        throw new IllegalArgumentException("ancorit_locate failed (bad units JSON or empty context?)");
       }
       try {
         return result.reinterpret(1024 * 1024).getUtf8String(0);
@@ -101,11 +102,14 @@ public final class NativeAncorit {
         ]""";
     System.out.println(annotate("Hello world. Goodbye.", unitsJson));
 
-    String ocrJson = """
+    // Full chain: PaddleOCR JSON -> adapter (upper layer) -> generic units -> locate.
+    String paddleJson = """
         {"documents":[{"metadata":{"page_number":1,"blocks":[
           {"text":"陈翔","bbox":{"x":58.0,"y":72.0,"width":79.0,"height":38.0}},
           {"text":"现居地：广州市 电话：18665020931","bbox":{"x":52.0,"y":120.0,"width":366.0,"height":45.0}}
         ]}}]}""";
-    System.out.println(locate(ocrJson, "广州市"));
+    String adapted = com.ancorit.ocr.PaddleOcr.toUnitsJson(paddleJson);
+    System.out.println("units: " + adapted);
+    System.out.println(locate(adapted, "广州市"));
   }
 }
