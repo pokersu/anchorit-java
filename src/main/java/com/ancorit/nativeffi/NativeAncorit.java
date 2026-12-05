@@ -153,20 +153,20 @@ public final class NativeAncorit {
     // Full chain: PaddleOCR JSON -> adapter (upper layer) -> generic units -> locate.
     String paddleJson = """
         {"documents":[{"metadata":{"page_number":1,"blocks":[
-          {"text":"陈翔","bbox":{"x":58.0,"y":72.0,"width":79.0,"height":38.0}},
-          {"text":"现居地：广州市 电话：18665020931","bbox":{"x":52.0,"y":120.0,"width":366.0,"height":45.0}}
+          {"text":"张三","bbox":{"x":58.0,"y":72.0,"width":79.0,"height":38.0}},
+          {"text":"现居地：广州市 电话：13800138000","bbox":{"x":52.0,"y":120.0,"width":366.0,"height":45.0}}
         ]}}]}""";
     String adapted = com.ancorit.ocr.PaddleOcr.toUnitsJson(paddleJson);
 
     // block-level: context only
     System.out.println("block: " + locate(adapted, "广州市"));
     // value-level: context disambiguates, value pin-points inside the block
-    System.out.println("value: " + locate(adapted, "现居地：广州市 电话：18665020931", "广州市"));
+    System.out.println("value: " + locate(adapted, "现居地：广州市 电话：13800138000", "广州市"));
     // batch: [{context, value}, ...]
     System.out.println("batch: " + locateMany(adapted, """
         [
-          {"context":"陈翔","value":"陈翔"},
-          {"context":"现居地：广州市 电话：18665020931","value":"电话"}
+          {"context":"张三","value":"张三"},
+          {"context":"现居地：广州市 电话：13800138000","value":"电话"}
         ]"""));
   }
 }
