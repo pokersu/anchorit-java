@@ -1,0 +1,109 @@
+package com.ancorit.core;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Injects coordinate spans into Markdown — the Java port of anchorite's
+ * {@code annotate}, including math-block edge snapping and the exact
+ * insertion ordering that handles nested/overlapping spans.
+ */
+public final class Annotator {
+
+  private static final Pattern MATH = Pattern.compile("(\\$\\$[\\s\\S]+?\\$\\$|\\$[^$]+?\\$)");
+
+  private Annotator() {}
+
+  /** anchorite-compatible entry point: {@code Map<Anchor, Span>} -> {@code data-bbox}/{@code data-page}. */
+  public static String annotate(String markdown, Map<Anchor, Span> alignment) {
+    List<TagSpan> spans = new ArrayList<>();
+    int i = 0;
+    for (Map.Entry<Anchor, Span> e : alignment.entrySet()) {
+      Anchor a = e.getKey();
+      StringBuilder box = new StringBuilder();
+      for (BBoxLocation b : a.boxes()) {
+        if (box.length() > 0) {
+          box.append(';');
+        }
+        box.append(b.top()).append(',').append(b.left()).append(',').append(b.bottom()).append(',').append(b.right());
+      }
+      spans.add(new TagSpan(e.getValue().start(), e.getValue().end(), box.toString(), a.page(), i++));
+    }
+    return annotateCore(markdown, spans, true);
+  }
+
+  /** Generalized entry point: {@code data-location}. */
+  public static String annotate(String text, List<AlignedSpan> spans) {
+    List<TagSpan> tags = new ArrayList<>();
+    int i = 0;
+    for (AlignedSpan s : spans) {
+      tags.add(new TagSpan(s.start(), s.end(), Locations.encode(s.location()), s.unit().sourceIndex(), i++));
+    }
+    return annotateCore(text, tags, false);
+  }
+
+  private record TagSpan(int start, int end, String locationStr, int page, int index) {}
+
+  private record Insertion(int position, boolean isClosing, int length, int index, String tag) {}
+
+  private static String annotateCore(String text, List<TagSpan> spans, boolean bboxMode) {
+    List<Span> mathRanges = new ArrayList<>();
+    Matcher m = MATH.matcher(text);
+    while (m.find()) {
+      mathRanges.add(new Span(m.start(), m.end()));
+    }
+
+    List<Insertion> insertions = new ArrayList<>();
+    for (TagSpan s : spans) {
+      if (s.start() == s.end()) {
+        continue;
+      }
+      int start = s.start();
+      int end = s.end();
+      for (Span mathRange : mathRanges) {
+        if (Math.max(start, mathRange.start()) < Math.min(end, mathRange.end())) {
+          start = Math.min(start, mathRange.start());
+          end = Math.max(end, mathRange.end());
+          break;
+        }
+      }
+      String startTag;
+      if (bboxMode) {
+        startTag = "<span data-bbox=\"" + s.locationStr() + "\" data-page=\"" + s.page() + "\">";
+      } else {
+        startTag = "<span data-location=\"" + s.locationStr() + "\">";
+      }
+      insertions.add(new Insertion(start, false, end - start, s.index(), startTag));
+      insertions.add(new Insertion(end, true, end - start, s.index(), "</span>"));
+    }
+
+    insertions.sort(
+        (x, y) -> {
+          int c = Integer.compare(y.position(), x.position());
+          if (c != 0) {
+            return c;
+          }
+          c = Boolean.compare(x.isClosing(), y.isClosing());
+          if (c != 0) {
+            return c;
+          }
+          c = x.isClosing()
+              ? Integer.compare(y.length(), x.length())
+              : Integer.compare(x.length(), y.length());
+          if (c != 0) {
+            return c;
+          }
+          return x.isClosing() ? Integer.compare(x.index(), y.index()) : Integer.compare(y.index(), x.index());
+        });
+
+    StringBuilder sb = new StringBuilder(text);
+    for (Insertion ins : insertions) {
+      sb.insert(ins.position(), ins.tag());
+    }
+    return sb.toString();
+  }
+}
