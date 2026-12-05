@@ -59,4 +59,11 @@ class AlignmentEngineTest {
     assertEquals(2, spans.size());
     assertTrue(spans.stream().allMatch(s -> s.end() > s.start()));
   }
+
+  @Test
+  void cjkAlign() {
+    Anchor a = new Anchor("你好世界", 0, new BBoxLocation(10, 10, 20, 60));
+    Map<Anchor, Span> aln = AlignmentEngine.alignAnchors("你好世界", List.of(a), 0.5, 0.9);
+    assertEquals(new Span(0, 4), aln.get(a));
+  }
 }

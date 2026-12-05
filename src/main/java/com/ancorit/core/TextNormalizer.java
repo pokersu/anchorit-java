@@ -36,9 +36,10 @@ public final class TextNormalizer {
   /** Inline Markdown links {@code [text](url)} (anchorite's {@code _MD_LINK_RE}). */
   private static final Pattern MD_LINK = Pattern.compile("\\[([^\\]\\n]+)\\]\\(([^)\\n]*)\\)");
 
-  /** True if the (already-lowercased) code point is ASCII alphanumeric. */
-  private static boolean isAlnum(int lowerCp) {
-    return (lowerCp >= 'a' && lowerCp <= 'z') || (lowerCp >= '0' && lowerCp <= '9');
+  /** ASCII-only lowercase: A-Z become a-z, everything else is unchanged (mirrors
+   *  the Rust port's {@code to_ascii_lowercase}, avoiding multi-char Unicode folds). */
+  private static int asciiLower(int cp) {
+    return (cp >= 'A' && cp <= 'Z') ? cp + ('a' - 'A') : cp;
   }
 
   /** True for Unicode general-category M* (combining marks). */
@@ -50,8 +51,9 @@ public final class TextNormalizer {
   }
 
   /**
-   * NFKD-decompose a code point and return the lowercase ASCII-alphanumeric
-   * letters it contributes (anchorite's {@code nfkd_alnum}).
+   * NFKD-decompose a code point and return the lowercase alphanumeric letters it
+   * contributes (anchorite's {@code nfkd_alnum}; Unicode letters and digits are
+   * preserved, ASCII is lowercased as before).
    */
   public static String nfkdAlnum(int cp) {
     String decomposed =
@@ -60,9 +62,9 @@ public final class TextNormalizer {
     for (int k = 0; k < decomposed.length(); ) {
       int dcp = decomposed.codePointAt(k);
       int dcount = Character.charCount(dcp);
-      int lower = Character.toLowerCase(dcp);
-      if (isAlnum(lower)) {
-        out.append((char) lower);
+      int lower = asciiLower(dcp);
+      if (Character.isLetterOrDigit(lower)) {
+        out.appendCodePoint(lower);
       }
       k += dcount;
     }
@@ -126,9 +128,9 @@ public final class TextNormalizer {
       for (int k = 0; k < decomposed.length(); ) {
         int dcp = decomposed.codePointAt(k);
         int dcount = Character.charCount(dcp);
-        int lower = Character.toLowerCase(dcp);
-        if (isAlnum(lower)) {
-          out.append((char) lower);
+        int lower = asciiLower(dcp);
+        if (Character.isLetterOrDigit(lower)) {
+          out.appendCodePoint(lower);
           map.add(i);
           pendingSpace = false;
         } else if (!isCombiningMark(dcp)) {
@@ -143,8 +145,7 @@ public final class TextNormalizer {
       i += charCount;
     }
 
-    return new NormalizedText(
-        SeqSmith.encode(out.toString(), ALIGN_ALPHABET_STRICT), toMap(map, n), ALIGN_ALPHABET_STRICT);
+    return new NormalizedText(toCodepoints(out), toMap(map, n), ALIGN_ALPHABET_STRICT);
   }
 
   /**
@@ -153,28 +154,27 @@ public final class TextNormalizer {
    * sentinel points at the trim boundary rather than the full source length.
    */
   public static NormalizedText trim(NormalizedText nt) {
-    byte[] normalized = nt.bytes();
+    int[] cps = nt.codepoints();
     int[] map = nt.sourceMap();
-    int space = (byte) ALIGN_ALPHABET_STRICT.indexOf(' ');
 
     int left = 0;
-    while (left < normalized.length && normalized[left] == space) {
+    while (left < cps.length && cps[left] == ' ') {
       left++;
     }
     int right = 0;
-    while (right < normalized.length - left && normalized[normalized.length - 1 - right] == space) {
+    while (right < cps.length - left && cps[cps.length - 1 - right] == ' ') {
       right++;
     }
 
-    int newLen = normalized.length - left - right;
-    byte[] newBytes = java.util.Arrays.copyOfRange(normalized, left, left + newLen);
+    int newLen = cps.length - left - right;
+    int[] newCps = java.util.Arrays.copyOfRange(cps, left, left + newLen);
     int[] newMap;
     if (right == 0) {
       newMap = java.util.Arrays.copyOfRange(map, left, map.length);
     } else {
       newMap = java.util.Arrays.copyOfRange(map, left, map.length - right);
     }
-    return new NormalizedText(newBytes, newMap, nt.alphabet());
+    return new NormalizedText(newCps, newMap, nt.alphabet());
   }
 
   public static NormalizedText loose(String source) {
@@ -204,9 +204,9 @@ public final class TextNormalizer {
       for (int k = 0; k < decomposed.length(); ) {
         int dcp = decomposed.codePointAt(k);
         int dcount = Character.charCount(dcp);
-        int lower = Character.toLowerCase(dcp);
-        if (isAlnum(lower)) {
-          out.append((char) lower);
+        int lower = asciiLower(dcp);
+        if (Character.isLetterOrDigit(lower)) {
+          out.appendCodePoint(lower);
           map.add(i);
         }
         k += dcount;
@@ -214,8 +214,11 @@ public final class TextNormalizer {
       i += charCount;
     }
 
-    return new NormalizedText(
-        SeqSmith.encode(out.toString(), ALIGN_ALPHABET_LOOSE), toMap(map, n), ALIGN_ALPHABET_LOOSE);
+    return new NormalizedText(toCodepoints(out), toMap(map, n), ALIGN_ALPHABET_LOOSE);
+  }
+
+  private static int[] toCodepoints(StringBuilder sb) {
+    return sb.toString().codePoints().toArray();
   }
 
   private static int[] toMap(List<Integer> map, int sourceLength) {

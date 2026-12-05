@@ -96,4 +96,9 @@ class ResolverTest {
     String annotated = Ancorit.annotate("Hello world!", units);
     assertTrue(annotated.contains("data-location=\"time:1000,2000\""));
   }
+
+  @Test
+  void cjkQuoteGrounded() {
+    assertTrue(Resolver.isQuoteGrounded("敏捷的棕色狐狸跳过了懒狗", "棕色狐狸跳过", 3, 0.3));
+  }
 }

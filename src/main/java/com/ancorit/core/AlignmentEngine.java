@@ -39,10 +39,10 @@ public final class AlignmentEngine {
 
   private static final class AnchorFragment {
     final TextUnit unit;
-    final byte[] normalized;
+    final int[] normalized;
     final int[] normalizedToSource;
 
-    AnchorFragment(TextUnit unit, byte[] normalized, int[] normalizedToSource) {
+    AnchorFragment(TextUnit unit, int[] normalized, int[] normalizedToSource) {
       this.unit = unit;
       this.normalized = normalized;
       this.normalizedToSource = normalizedToSource;
@@ -66,12 +66,12 @@ public final class AlignmentEngine {
   }
 
   private static final class DocumentFragment {
-    final byte[] normalized;
+    final int[] normalized;
     final int[] normalizedToSource;
     final int orderStart;
     final int orderEnd;
 
-    DocumentFragment(byte[] normalized, int[] normalizedToSource, int orderStart, int orderEnd) {
+    DocumentFragment(int[] normalized, int[] normalizedToSource, int orderStart, int orderEnd) {
       this.normalized = normalized;
       this.normalizedToSource = normalizedToSource;
       this.orderStart = orderStart;
@@ -97,6 +97,69 @@ public final class AlignmentEngine {
   // Fragment construction / slicing
   // ---------------------------------------------------------------------
 
+  // Dual-path alignment: ASCII uses the dense byte matrix (1:1 with the
+  // original), non-ASCII switches to Unicode code points with rule scoring.
+  private static boolean isAsciiOnly(int[] cps) {
+    for (int cp : cps) {
+      if (cp > 0x7F) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static byte[] encodeAscii(int[] cps) {
+    byte[] out = new byte[cps.length];
+    for (int i = 0; i < cps.length; i++) {
+      int idx = TextNormalizer.ALIGN_ALPHABET_STRICT.indexOf((char) cps[i]);
+      if (idx < 0) {
+        throw new IllegalArgumentException("code point not in ASCII alphabet");
+      }
+      out[i] = (byte) idx;
+    }
+    return out;
+  }
+
+  private static List<Alignment> alignLocalGlobalMany(int[] frag, List<int[]> queries) {
+    boolean ascii = isAsciiOnly(frag);
+    for (int[] q : queries) {
+      if (!isAsciiOnly(q)) {
+        ascii = false;
+        break;
+      }
+    }
+    if (ascii) {
+      byte[] fb = encodeAscii(frag);
+      List<byte[]> qb = new ArrayList<>(queries.size());
+      for (int[] q : queries) {
+        qb.add(encodeAscii(q));
+      }
+      return SeqSmith.localGlobalAlignMany(
+          fb, qb, TextNormalizer.SCORE_MATRIX_STRICT, GAP_OPEN, GAP_EXTEND, null);
+    }
+    return SeqSmith.localGlobalAlignManyUnicode(frag, queries, GAP_OPEN, GAP_EXTEND);
+  }
+
+  private static List<List<Alignment>> alignTopKMany(int[] frag, List<int[]> queries) {
+    boolean ascii = isAsciiOnly(frag);
+    for (int[] q : queries) {
+      if (!isAsciiOnly(q)) {
+        ascii = false;
+        break;
+      }
+    }
+    if (ascii) {
+      byte[] fb = encodeAscii(frag);
+      List<byte[]> qb = new ArrayList<>(queries.size());
+      for (int[] q : queries) {
+        qb.add(encodeAscii(q));
+      }
+      return SeqSmith.topKUngappedLocalAlignMany(
+          fb, qb, TextNormalizer.SCORE_MATRIX_STRICT, 2, null, false, false);
+    }
+    return SeqSmith.topKUngappedLocalAlignManyUnicode(frag, queries, 2, false, false);
+  }
+
   private static DocumentFragment makeDocumentFragment(
       String markdown, int orderStart, int orderEnd, int s, int e) {
     String text = (s == 0 && e == markdown.length()) ? markdown : markdown.substring(s, e);
@@ -107,7 +170,7 @@ public final class AlignmentEngine {
         map[i] += s;
       }
     }
-    return new DocumentFragment(nt.bytes(), map, orderStart, orderEnd);
+    return new DocumentFragment(nt.codepoints(), map, orderStart, orderEnd);
   }
 
   private static List<DocumentFragment> makeDocumentFragments(
@@ -134,9 +197,9 @@ public final class AlignmentEngine {
   private static DocumentFragment sliceDocumentFragment(
       DocumentFragment span, int start, int end, int orderStart, int orderEnd) {
     if (start >= end) {
-      return new DocumentFragment(new byte[0], new int[] {0}, orderStart, orderEnd);
+      return new DocumentFragment(new int[0], new int[] {0}, orderStart, orderEnd);
     }
-    byte[] nSub = java.util.Arrays.copyOfRange(span.normalized, start, end);
+    int[] nSub = java.util.Arrays.copyOfRange(span.normalized, start, end);
     int[] mapSub = java.util.Arrays.copyOfRange(span.normalizedToSource, start, end + 1);
     return new DocumentFragment(nSub, mapSub, orderStart, orderEnd);
   }
@@ -160,14 +223,12 @@ public final class AlignmentEngine {
       if (compatible.isEmpty()) {
         continue;
       }
-      List<byte[]> queries = new ArrayList<>();
+      List<int[]> queries = new ArrayList<>();
       for (AnchorFragment a : compatible) {
         queries.add(a.normalized);
       }
       if (withUngapped) {
-        List<List<Alignment>> results =
-            SeqSmith.topKUngappedLocalAlignMany(
-                frag.normalized, queries, TextNormalizer.SCORE_MATRIX_STRICT, 2, null, false, false);
+        List<List<Alignment>> results = alignTopKMany(frag.normalized, queries);
         for (int j = 0; j < compatible.size(); j++) {
           AnchorFragment a = compatible.get(j);
           for (Alignment aln : results.get(j)) {
@@ -175,9 +236,7 @@ public final class AlignmentEngine {
           }
         }
       } else {
-        List<Alignment> results =
-            SeqSmith.localGlobalAlignMany(
-                frag.normalized, queries, TextNormalizer.SCORE_MATRIX_STRICT, GAP_OPEN, GAP_EXTEND, null);
+        List<Alignment> results = alignLocalGlobalMany(frag.normalized, queries);
         for (int j = 0; j < compatible.size(); j++) {
           hsps.computeIfAbsent(compatible.get(j), k -> new ArrayList<>()).add(new Hsp(i, results.get(j)));
         }
@@ -275,13 +334,11 @@ public final class AlignmentEngine {
         filtered.add(c);
       }
     }
-    List<byte[]> queries = new ArrayList<>();
+    List<int[]> queries = new ArrayList<>();
     for (AnchorFragment c : filtered) {
       queries.add(c.normalized);
     }
-    List<Alignment> alignments =
-        SeqSmith.localGlobalAlignMany(
-            fragment.normalized, queries, TextNormalizer.SCORE_MATRIX_STRICT, GAP_OPEN, GAP_EXTEND, null);
+    List<Alignment> alignments = alignLocalGlobalMany(fragment.normalized, queries);
 
     List<Object[]> pairs = new ArrayList<>(); // {fragment, alignment}
     for (int i = 0; i < filtered.size(); i++) {
@@ -429,7 +486,7 @@ public final class AlignmentEngine {
     for (TextUnit u : units) {
       NormalizedText q = TextNormalizer.trim(TextNormalizer.strict(u.text()));
       if (q.length() > 0) {
-        anchorSpans.add(new AnchorFragment(u, q.bytes(), q.sourceMap()));
+        anchorSpans.add(new AnchorFragment(u, q.codepoints(), q.sourceMap()));
       }
     }
     if (anchorSpans.isEmpty()) {

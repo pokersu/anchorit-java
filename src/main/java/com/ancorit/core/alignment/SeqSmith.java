@@ -3,6 +3,7 @@ package com.ancorit.core.alignment;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.IntBinaryOperator;
 
 /**
  * Pure-Java port of seq-smith's alignment core: four alignment strategies
@@ -259,7 +260,7 @@ public final class SeqSmith {
       }
     }
 
-    List<Fragment> fragments = traceback(sa, sb, dir, maxCol, maxRow, mode == Mode.GLOBAL, globalB);
+    List<Fragment> fragments = traceback(dir, maxCol, maxRow, mode == Mode.GLOBAL, globalB);
     AlignmentStats stats = computeStats(sa, sb, matrix, fragments);
     return new Alignment(maxScore, stats, fragments);
   }
@@ -309,7 +310,7 @@ public final class SeqSmith {
   }
 
   private static List<Fragment> traceback(
-      byte[] sa, byte[] sb, int[][] dir, int startCol, int startRow, boolean globalA, boolean globalB) {
+      int[][] dir, int startCol, int startRow, boolean globalA, boolean globalB) {
     List<Fragment> result = new ArrayList<>();
     int sCol = startCol;
     int sRow = startRow;
@@ -763,5 +764,311 @@ public final class SeqSmith {
           sa, sb, matrix, candidates, originRow, originCol, maxLen, spanStart, spanEnd, maxHitGap);
     }
     return selectTopK(sa, sb, matrix, candidates, k, filterOverlapA, filterOverlapB);
+  }
+
+  // ---------------------------------------------------------------------
+  // Unicode (non-ASCII) rule scoring — 方案 A: identical = +1, distinct = -1
+  // ---------------------------------------------------------------------
+
+  private static final int MASK_CP = Integer.MAX_VALUE;
+
+  private static int unicodeMatch(int a, int b) {
+    return a == b ? 1 : -1;
+  }
+
+  private static int unicodeMaskedMatch(int a, int b) {
+    if (a == MASK_CP || b == MASK_CP) {
+      return -100;
+    }
+    return a == b ? 1 : -1;
+  }
+
+  private static void validateInt(int[] sa, int[] sb, int gapOpen, int gapExtend) {
+    if (sa.length == 0 || sb.length == 0) {
+      throw new IllegalArgumentException("Input sequences cannot be empty.");
+    }
+    if (gapOpen >= 0 || gapExtend >= 0) {
+      throw new IllegalArgumentException("Gap penalties must be negative.");
+    }
+  }
+
+  private static Alignment alignInt(
+      int[] sa, int[] sb, IntBinaryOperator matchScore, int gapOpen, int gapExtend, Mode mode) {
+    validateInt(sa, sb, gapOpen, gapExtend);
+    int n = sa.length;
+    int m = sb.length;
+
+    int[] prev = new int[m];
+    int[] curr = new int[m];
+    int[] hgapScore = new int[m];
+    int[] hgapPos = new int[m];
+    int[][] dir = new int[n][m];
+
+    int maxScore = 0;
+    int maxRow = 0;
+    int maxCol = 0;
+
+    boolean globalB = mode == Mode.GLOBAL || mode == Mode.LOCAL_GLOBAL;
+
+    for (int row = 0; row < m; row++) {
+      hgapPos[row] = -1;
+      if (globalB) {
+        int s = gapCost(row + 1, gapOpen, gapExtend);
+        prev[row] = s;
+        hgapScore[row] = s + gapOpen;
+      } else {
+        prev[row] = 0;
+        hgapScore[row] = gapOpen;
+      }
+    }
+
+    int[] vgap = new int[2];
+
+    for (int col = 0; col < n; col++) {
+      vgap[1] = -1;
+      if (mode == Mode.GLOBAL) {
+        vgap[0] = gapCost(col + 1, gapOpen, gapExtend) + gapOpen;
+      } else {
+        vgap[0] = gapOpen;
+      }
+
+      int ms0 = matchScore.applyAsInt(sa[col], sb[0]);
+      if (mode == Mode.GLOBAL) {
+        ms0 += gapCost(col, gapOpen, gapExtend);
+      }
+      boolean clip = mode == Mode.LOCAL;
+      int[] c0 = computeCell(ms0, 0, col, vgap, hgapScore, hgapPos, clip);
+      curr[0] = c0[0];
+      dir[col][0] = c0[1];
+      if (mode == Mode.LOCAL && curr[0] >= maxScore) {
+        maxScore = curr[0];
+        maxRow = 0;
+        maxCol = col;
+      }
+      updateGaps(0, col, curr[0], gapOpen, gapExtend, vgap, hgapScore, hgapPos);
+
+      for (int row = 1; row < m; row++) {
+        int ms = prev[row - 1] + matchScore.applyAsInt(sa[col], sb[row]);
+        int[] res = computeCell(ms, row, col, vgap, hgapScore, hgapPos, clip);
+        curr[row] = res[0];
+        dir[col][row] = res[1];
+        if (mode == Mode.LOCAL && curr[row] >= maxScore) {
+          maxScore = curr[row];
+          maxRow = row;
+          maxCol = col;
+        }
+        updateGaps(row, col, curr[row], gapOpen, gapExtend, vgap, hgapScore, hgapPos);
+      }
+
+      if (mode == Mode.LOCAL_GLOBAL || mode == Mode.OVERLAP) {
+        if (curr[m - 1] >= maxScore) {
+          maxScore = curr[m - 1];
+          maxRow = m - 1;
+          maxCol = col;
+        }
+      }
+
+      int[] tmp = prev;
+      prev = curr;
+      curr = tmp;
+    }
+
+    if (mode == Mode.GLOBAL) {
+      maxScore = prev[m - 1];
+      maxRow = m - 1;
+      maxCol = n - 1;
+    }
+
+    if (mode == Mode.OVERLAP) {
+      for (int row = 0; row < m; row++) {
+        if (prev[row] >= maxScore) {
+          maxScore = prev[row];
+          maxRow = row;
+          maxCol = n - 1;
+        }
+      }
+    }
+
+    List<Fragment> fragments = traceback(dir, maxCol, maxRow, mode == Mode.GLOBAL, globalB);
+    AlignmentStats stats = computeStatsInt(sa, sb, matchScore, fragments);
+    return new Alignment(maxScore, stats, fragments);
+  }
+
+  private static AlignmentStats computeStatsInt(
+      int[] sa, int[] sb, IntBinaryOperator matchScore, List<Fragment> fragments) {
+    int exact = 0, pos = 0, neg = 0, aGaps = 0, bGaps = 0;
+    for (Fragment f : fragments) {
+      switch (f.type()) {
+        case Match -> {
+          for (int k = 0; k < f.len(); k++) {
+            int ca = sa[f.aStart() + k];
+            int cb = sb[f.bStart() + k];
+            if (ca == cb) {
+              exact++;
+            } else if (matchScore.applyAsInt(ca, cb) > 0) {
+              pos++;
+            } else {
+              neg++;
+            }
+          }
+        }
+        case AGap -> aGaps += f.len();
+        case BGap -> bGaps += f.len();
+      }
+    }
+    return new AlignmentStats(exact, pos, neg, aGaps, bGaps);
+  }
+
+  public static Alignment localAlignUnicode(int[] a, int[] b, int gapOpen, int gapExtend) {
+    return alignInt(a, b, SeqSmith::unicodeMatch, gapOpen, gapExtend, Mode.LOCAL);
+  }
+
+  public static Alignment globalAlignUnicode(int[] a, int[] b, int gapOpen, int gapExtend) {
+    return alignInt(a, b, SeqSmith::unicodeMatch, gapOpen, gapExtend, Mode.GLOBAL);
+  }
+
+  public static Alignment localGlobalAlignUnicode(int[] a, int[] b, int gapOpen, int gapExtend) {
+    return alignInt(a, b, SeqSmith::unicodeMatch, gapOpen, gapExtend, Mode.LOCAL_GLOBAL);
+  }
+
+  public static Alignment overlapAlignUnicode(int[] a, int[] b, int gapOpen, int gapExtend) {
+    return alignInt(a, b, SeqSmith::unicodeMatch, gapOpen, gapExtend, Mode.OVERLAP);
+  }
+
+  public static Alignment localAlignUnicodeMasked(int[] a, int[] b, int gapOpen, int gapExtend) {
+    return alignInt(a, b, SeqSmith::unicodeMaskedMatch, gapOpen, gapExtend, Mode.LOCAL);
+  }
+
+  public static List<Alignment> localGlobalAlignManyUnicode(
+      int[] a, List<int[]> bs, int gapOpen, int gapExtend) {
+    List<Alignment> out = new ArrayList<>();
+    for (int[] b : bs) {
+      out.add(localGlobalAlignUnicode(a, b, gapOpen, gapExtend));
+    }
+    return out;
+  }
+
+  private static void processDiagonalInt(
+      int[] sa,
+      int[] sb,
+      IntBinaryOperator matchScore,
+      int startRow,
+      int startCol,
+      int maxLen,
+      java.util.PriorityQueue<Candidate> candidates) {
+    int currScore = 0;
+    int segmentStart = 0;
+    int peakScore = 0;
+    int peakIdx = 0;
+    for (int i = 0; i < maxLen; i++) {
+      int val = matchScore.applyAsInt(sa[startCol + i], sb[startRow + i]);
+      if (currScore == 0 && val <= 0) {
+        continue;
+      }
+      if (currScore == 0) {
+        segmentStart = i;
+      }
+      currScore += val;
+      if (currScore <= 0) {
+        pushCandidate(
+            candidates,
+            peakScore,
+            startCol + segmentStart,
+            startRow + segmentStart,
+            peakIdx - segmentStart + 1);
+        currScore = 0;
+        peakScore = 0;
+      } else if (currScore > peakScore) {
+        peakScore = currScore;
+        peakIdx = i;
+      }
+    }
+    pushCandidate(
+        candidates,
+        peakScore,
+        startCol + segmentStart,
+        startRow + segmentStart,
+        peakIdx - segmentStart + 1);
+  }
+
+  private static List<Alignment> selectTopKInt(
+      int[] sa,
+      int[] sb,
+      IntBinaryOperator matchScore,
+      java.util.PriorityQueue<Candidate> candidates,
+      int k,
+      boolean filterOverlapA,
+      boolean filterOverlapB) {
+    List<Alignment> result = new ArrayList<>();
+    while (result.size() < k) {
+      Candidate c = candidates.poll();
+      if (c == null) {
+        break;
+      }
+      int saEnd = c.saStart + c.len;
+      int sbEnd = c.sbStart + c.len;
+      boolean overlap = false;
+      for (Alignment prev : result) {
+        Fragment f = prev.fragments().get(0);
+        int pSaEnd = f.aStart() + f.len();
+        int pSbEnd = f.bStart() + f.len();
+        boolean overlapsA = filterOverlapA && c.saStart < pSaEnd && saEnd > f.aStart();
+        boolean overlapsB = filterOverlapB && c.sbStart < pSbEnd && sbEnd > f.bStart();
+        if (overlapsA || overlapsB) {
+          overlap = true;
+          break;
+        }
+      }
+      if (!overlap) {
+        int exact = 0;
+        int pos = 0;
+        int neg = 0;
+        for (int i = 0; i < c.len; i++) {
+          int col = c.saStart + i;
+          int row = c.sbStart + i;
+          if (sa[col] == sb[row]) {
+            exact++;
+          } else if (matchScore.applyAsInt(sa[col], sb[row]) > 0) {
+            pos++;
+          } else {
+            neg++;
+          }
+        }
+        result.add(
+            new Alignment(
+                c.score,
+                new AlignmentStats(exact, pos, neg, 0, 0),
+                List.of(new Fragment(FragmentType.Match, c.saStart, c.sbStart, c.len))));
+      }
+    }
+    return result;
+  }
+
+  public static List<Alignment> topKUngappedLocalAlignUnicode(
+      int[] sa, int[] sb, int k, boolean filterOverlapA, boolean filterOverlapB) {
+    if (sa.length == 0 || sb.length == 0) {
+      throw new IllegalArgumentException("Input sequences cannot be empty.");
+    }
+    int saLen = sa.length;
+    int sbLen = sb.length;
+    java.util.PriorityQueue<Candidate> candidates = new java.util.PriorityQueue<>(CANDIDATE_CMP);
+    for (int startCol = 0; startCol < saLen; startCol++) {
+      int maxLen = Math.min(saLen - startCol, sbLen);
+      processDiagonalInt(sa, sb, SeqSmith::unicodeMatch, 0, startCol, maxLen, candidates);
+    }
+    for (int startRow = 1; startRow < sbLen; startRow++) {
+      int maxLen = Math.min(saLen, sbLen - startRow);
+      processDiagonalInt(sa, sb, SeqSmith::unicodeMatch, startRow, 0, maxLen, candidates);
+    }
+    return selectTopKInt(sa, sb, SeqSmith::unicodeMatch, candidates, k, filterOverlapA, filterOverlapB);
+  }
+
+  public static List<List<Alignment>> topKUngappedLocalAlignManyUnicode(
+      int[] sa, List<int[]> sbs, int k, boolean filterOverlapA, boolean filterOverlapB) {
+    List<List<Alignment>> out = new ArrayList<>();
+    for (int[] b : sbs) {
+      out.add(topKUngappedLocalAlignUnicode(sa, b, k, filterOverlapA, filterOverlapB));
+    }
+    return out;
   }
 }

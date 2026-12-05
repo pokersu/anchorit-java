@@ -14,12 +14,18 @@ import java.util.Map;
  * Resolves verbatim quotes back to source locations using the shared fuzzy
  * Smith-Waterman pipeline — the Java port of anchorite's {@code resolve},
  * {@code resolve_quote}, {@code is_quote_grounded}, and {@code locate_quote_span}.
+ *
+ * <p>ASCII sequences use the dense byte matrix (1:1 with the original); non-ASCII
+ * sequences switch to Unicode code points with rule scoring.
  */
 public final class Resolver {
 
   private static final String MASK_ALPHABET = TextNormalizer.ALIGN_ALPHABET_STRICT + "#";
   private static final int MASK_BYTE = MASK_ALPHABET.length() - 1;
   private static final int SPACE_BYTE = TextNormalizer.ALIGN_ALPHABET_STRICT.indexOf(' ');
+
+  /** Mask sentinel for Unicode sequences (far above any Unicode code point). */
+  private static final int MASK_CP = Integer.MAX_VALUE;
 
   private static final int[][] SCORE_MATRIX;
 
@@ -38,6 +44,79 @@ public final class Resolver {
   private static final double FAIL_COVERAGE = 0.3;
 
   private Resolver() {}
+
+  /** Dual-path alignment sequence: ASCII bytes or Unicode code points. */
+  private static final class RSeq {
+    final boolean ascii;
+    final byte[] bytes; // ascii: encoded over the reduced alphabet
+    final int[] cps; // unicode: code points
+
+    RSeq(boolean ascii, byte[] bytes, int[] cps) {
+      this.ascii = ascii;
+      this.bytes = bytes;
+      this.cps = cps;
+    }
+
+    static RSeq of(NormalizedText nt) {
+      return nt.isAsciiOnly() ? new RSeq(true, nt.bytes(), null) : new RSeq(false, null, nt.codepoints());
+    }
+
+    int len() {
+      return ascii ? bytes.length : cps.length;
+    }
+
+    boolean allMasked() {
+      if (ascii) {
+        for (byte b : bytes) {
+          if (b != MASK_BYTE) {
+            return false;
+          }
+        }
+        return true;
+      }
+      for (int cp : cps) {
+        if (cp != MASK_CP) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    void maskRange(int start, int len) {
+      if (ascii) {
+        for (int i = start; i < start + len; i++) {
+          bytes[i] = (byte) MASK_BYTE;
+        }
+      } else {
+        for (int i = start; i < start + len; i++) {
+          cps[i] = MASK_CP;
+        }
+      }
+    }
+
+    boolean isSpace(int i) {
+      return ascii ? bytes[i] == SPACE_BYTE : cps[i] == ' ';
+    }
+
+    int[] asCodepoints() {
+      if (ascii) {
+        int[] out = new int[bytes.length];
+        for (int i = 0; i < bytes.length; i++) {
+          out[i] = TextNormalizer.ALIGN_ALPHABET_STRICT.charAt(bytes[i] & 0xFF);
+        }
+        return out;
+      }
+      return cps;
+    }
+  }
+
+  private static Alignment localAlignRseq(RSeq text, RSeq query) {
+    if (text.ascii && query.ascii) {
+      return SeqSmith.localAlign(text.bytes, query.bytes, SCORE_MATRIX, GAP_OPEN, GAP_EXTEND);
+    }
+    return SeqSmith.localAlignUnicodeMasked(
+        text.asCodepoints(), query.asCodepoints(), GAP_OPEN, GAP_EXTEND);
+  }
 
   // ---------------------------------------------------------------------
   // resolve (annotated markdown -> quote -> locations)
@@ -64,17 +143,18 @@ public final class Resolver {
       return List.of();
     }
 
+    RSeq textSeq = RSeq.of(normText);
+    RSeq current = RSeq.of(normQuote);
+    int totalLen = current.len();
+
     List<Location> found = new ArrayList<>();
-    byte[] current = normQuote.bytes().clone();
     int matchedLen = 0;
-    int totalLen = current.length;
 
     for (int iter = 0; iter < 10; iter++) {
-      if (allMasked(current)) {
+      if (current.allMasked()) {
         break;
       }
-      Alignment aln =
-          SeqSmith.localAlign(normText.bytes(), current, SCORE_MATRIX, GAP_OPEN, GAP_EXTEND);
+      Alignment aln = localAlignRseq(textSeq, current);
       if (aln.score() < MIN_SCORE) {
         break;
       }
@@ -93,29 +173,18 @@ public final class Resolver {
     return found.stream().distinct().sorted(Comparator.comparing(Object::toString)).toList();
   }
 
-  private static boolean allMasked(byte[] b) {
-    for (byte x : b) {
-      if (x != MASK_BYTE) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   private static int processAlignment(
       Alignment aln,
       NormalizedText normText,
       List<ValidationSpan> validationMap,
-      byte[] current,
+      RSeq current,
       List<Location> found) {
     int matched = 0;
     for (Fragment f : aln.fragments()) {
       if (f.type() == FragmentType.BGap) {
         continue; // consumes A (reference) only; query index does not advance
       }
-      for (int i = f.bStart(); i < f.bStart() + f.len(); i++) {
-        current[i] = (byte) MASK_BYTE;
-      }
+      current.maskRange(f.bStart(), f.len());
       if (f.type() == FragmentType.Match) {
         collectOverlapping(
             normText.sourceStart(f.aStart()),
@@ -164,23 +233,22 @@ public final class Resolver {
       return false;
     }
 
-    byte[] current = normQuote.bytes().clone();
+    RSeq textSeq = RSeq.of(normText);
+    RSeq current = RSeq.of(normQuote);
+    int totalLen = current.len();
     int matchedLen = 0;
-    int totalLen = current.length;
+
     for (int iter = 0; iter < 10; iter++) {
-      if (allMasked(current)) {
+      if (current.allMasked()) {
         break;
       }
-      Alignment aln =
-          SeqSmith.localAlign(normText.bytes(), current, SCORE_MATRIX, GAP_OPEN, GAP_EXTEND);
+      Alignment aln = localAlignRseq(textSeq, current);
       int qStart = aln.bStart();
       int qEnd = aln.bEnd();
       if (aln.score() < minScore || qStart >= qEnd) {
         break;
       }
-      for (int j = qStart; j < qEnd; j++) {
-        current[j] = (byte) MASK_BYTE;
-      }
+      current.maskRange(qStart, qEnd - qStart);
       matchedLen += qEnd - qStart;
     }
     return matchedLen >= totalLen * failCoverage;
@@ -209,8 +277,7 @@ public final class Resolver {
       return null;
     }
 
-    Alignment aln =
-        SeqSmith.localAlign(normText.bytes(), normQuote.bytes(), SCORE_MATRIX, GAP_OPEN, GAP_EXTEND);
+    Alignment aln = localAlignRseq(RSeq.of(normText), RSeq.of(normQuote));
     int refStart = aln.aStart();
     int refEnd = aln.aEnd();
     if (aln.score() < minScore || refStart >= refEnd) {
@@ -255,17 +322,18 @@ public final class Resolver {
     List<SpanAnchor> sortedSpans = new ArrayList<>(spans);
     sortedSpans.sort(Comparator.comparingInt(s -> s.span().start()));
 
+    RSeq textSeq = RSeq.of(normText);
+    RSeq current = RSeq.of(normQuote);
+    int totalLen = current.len();
+
     List<Location> found = new ArrayList<>();
-    byte[] current = normQuote.bytes().clone();
     int matchedLen = 0;
-    int totalLen = current.length;
 
     for (int iter = 0; iter < 10; iter++) {
-      if (allMasked(current)) {
+      if (current.allMasked()) {
         break;
       }
-      Alignment aln =
-          SeqSmith.localAlign(normText.bytes(), current, SCORE_MATRIX, GAP_OPEN, GAP_EXTEND);
+      Alignment aln = localAlignRseq(textSeq, current);
       if (aln.score() < minScore) {
         break;
       }
@@ -274,18 +342,16 @@ public final class Resolver {
         if (f.type() == FragmentType.BGap) {
           continue;
         }
-        for (int j = f.bStart(); j < f.bStart() + f.len(); j++) {
-          current[j] = (byte) MASK_BYTE;
-        }
+        current.maskRange(f.bStart(), f.len());
         matchedLen += f.len();
         matchedAny = true;
         if (f.type() == FragmentType.Match) {
           int ms = f.aStart();
           int me = f.aStart() + f.len();
-          while (ms < me && normText.bytes()[ms] == SPACE_BYTE) {
+          while (ms < me && textSeq.isSpace(ms)) {
             ms++;
           }
-          while (me > ms && normText.bytes()[me - 1] == SPACE_BYTE) {
+          while (me > ms && textSeq.isSpace(me - 1)) {
             me--;
           }
           if (ms >= me) {

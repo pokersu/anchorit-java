@@ -62,10 +62,10 @@ class TextNormalizerEdgeTest {
   }
 
   @Test
-  void cjkDropsOut() {
-    assertEquals("", TextNormalizer.strict("你好世界").text());
-    // mixed CJK + ascii: CJK collapses to a space, ascii is kept
-    assertEquals("a b", TextNormalizer.trim(TextNormalizer.strict("你a好b世")).text());
+  void cjkKept() {
+    assertEquals("你好世界", TextNormalizer.strict("你好世界").text());
+    // mixed CJK + ascii: all letters are kept
+    assertEquals("你a好b世", TextNormalizer.trim(TextNormalizer.strict("你a好b世")).text());
   }
 
   @Test
@@ -96,7 +96,7 @@ class TextNormalizerEdgeTest {
   void nfkdAlnumMultiCharacter() {
     assertEquals("ffi", TextNormalizer.nfkdAlnum("ﬃ".codePointAt(0)));
     assertEquals("2", TextNormalizer.nfkdAlnum("²".codePointAt(0)));
-    assertEquals("", TextNormalizer.nfkdAlnum("你".codePointAt(0)));
+    assertEquals("你", TextNormalizer.nfkdAlnum("你".codePointAt(0)));
   }
 
   @Test

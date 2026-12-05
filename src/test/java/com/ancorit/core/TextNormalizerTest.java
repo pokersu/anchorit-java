@@ -38,9 +38,9 @@ class TextNormalizerTest {
   }
 
   @Test
-  void nonAsciiIsDropped() {
-    // CJK has no ASCII alphanumeric base -> dropped entirely
-    assertEquals("", TextNormalizer.strict("你好").text());
+  void nonAsciiKept() {
+    // CJK letters are preserved (Unicode alignment support)
+    assertEquals("你好", TextNormalizer.strict("你好").text());
   }
 
   @Test
