@@ -36,7 +36,7 @@ public final class NativeAncorit {
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     LOCATE = linker.downcallHandle(
         lib.find("ancorit_locate").orElseThrow(),
-        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BYTE));
     LOCATE_MANY = linker.downcallHandle(
         lib.find("ancorit_locate_many").orElseThrow(),
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
@@ -83,9 +83,7 @@ public final class NativeAncorit {
 
   /**
    * Locate {@code context} against generic units, with a {@code value} for
-   * sub-block precision. When {@code value} is non-empty and the unit is a bbox,
-   * each match additionally carries {@code value_top/value_left/value_bottom/value_right}
-   * (a character-proportional estimate).
+   * sub-block precision (enabled by default).
    *
    * @param unitsJson units in the same shape as {@link #annotate}
    * @param context the LLM-extracted verbatim context (disambiguation)
@@ -93,12 +91,32 @@ public final class NativeAncorit {
    * @return a JSON array of matches
    */
   public static String locate(String unitsJson, String context, String value) {
+    return locate(unitsJson, context, value, true);
+  }
+
+  /**
+   * Locate {@code context} against generic units, with a {@code value} and an
+   * explicit switch for sub-block precision estimation.
+   *
+   * <p>When {@code precise} is true and {@code value} is non-empty, the returned
+   * bbox is the value's precise character-proportional sub-box (if the value
+   * spans units, it falls back to block-level). When {@code precise} is false,
+   * the block-level bboxes of the units the context covers are returned.
+   *
+   * @param unitsJson units in the same shape as {@link #annotate}
+   * @param context the LLM-extracted verbatim context (disambiguation)
+   * @param value   the extracted value to pin-point; empty for block-level
+   * @param precise enable sub-block (value-level) bbox estimation
+   * @return a JSON array of matches
+   */
+  public static String locate(String unitsJson, String context, String value, boolean precise) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
       MemorySegment val = arena.allocateUtf8String(value);
+      byte p = (byte) (precise ? 1 : 0);
 
-      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val);
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val, p);
       if (result.address() == 0) {
         throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
       }
