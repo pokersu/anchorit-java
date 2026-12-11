@@ -22,6 +22,9 @@ public final class NativeAncorit {
 
   private static final String LIB_PATH = "/Users/pokersu/Projects/ancorit/anchorit-java/libanchorit_rs.dylib";
 
+  /** Rust 返回结果字符串的最大缓冲（批量 locateMany 结果会超过 1MB）。 */
+  private static final long MAX_RESULT_BYTES = 64L * 1024 * 1024;
+
   private static final MethodHandle ANNOTATE;
   private static final MethodHandle LOCATE;
   private static final MethodHandle LOCATE_MANY;
@@ -58,7 +61,7 @@ public final class NativeAncorit {
         throw new IllegalArgumentException("ancorit_annotate failed (bad units JSON?)");
       }
       try {
-        return result.reinterpret(1024 * 1024).getUtf8String(0);
+        return result.reinterpret(MAX_RESULT_BYTES).getUtf8String(0);
       } finally {
         FREE.invokeExact(result);
       }
@@ -121,7 +124,7 @@ public final class NativeAncorit {
         throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
       }
       try {
-        return result.reinterpret(1024 * 1024).getUtf8String(0);
+        return result.reinterpret(MAX_RESULT_BYTES).getUtf8String(0);
       } finally {
         FREE.invokeExact(result);
       }
@@ -149,7 +152,7 @@ public final class NativeAncorit {
         throw new IllegalArgumentException("ancorit_locate_many failed (bad JSON?)");
       }
       try {
-        return result.reinterpret(1024 * 1024).getUtf8String(0);
+        return result.reinterpret(MAX_RESULT_BYTES).getUtf8String(0);
       } finally {
         FREE.invokeExact(result);
       }
