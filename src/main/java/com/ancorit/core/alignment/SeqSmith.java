@@ -20,9 +20,33 @@ public final class SeqSmith {
 
   private SeqSmith() {}
 
-  // Direction encoding (identical to seq-smith's `Direction`).
-  private static final int MATCH = 0;
-  private static final int STOP = Integer.MIN_VALUE;
+  // 2-bit 回溯方向：每个 DP cell 只存 4 态方向（而非原 gap 长度编码的 int）。
+  private static final int DIR_MATCH = 0; // 对角线匹配
+  private static final int DIR_GAP_A = 1; // 竖 gap：消耗 B（query），回溯向上
+  private static final int DIR_GAP_B = 2; // 横 gap：消耗 A（reference），回溯向左
+  private static final int DIR_STOP = 3; // 局部对齐停止
+
+  /** 2-bit 方向矩阵：每字节存 4 个 cell，空间是原 int[][] 的 1/16。 */
+  private static final class DirMatrix {
+    private final byte[] data;
+    private final int m;
+
+    DirMatrix(int n, int m) {
+      this.data = new byte[(n * m + 3) / 4];
+      this.m = m;
+    }
+
+    void set(int col, int row, int dir) {
+      int idx = col * m + row;
+      int shift = (idx & 3) * 2;
+      data[idx >> 2] = (byte) ((data[idx >> 2] & ~(3 << shift)) | (dir << shift));
+    }
+
+    int get(int col, int row) {
+      int idx = col * m + row;
+      return (data[idx >> 2] >> ((idx & 3) * 2)) & 3;
+    }
+  }
 
   private enum Mode {
     LOCAL,
@@ -172,7 +196,7 @@ public final class SeqSmith {
     int[] curr = new int[m];
     int[] hgapScore = new int[m];
     int[] hgapPos = new int[m];
-    int[][] dir = new int[n][m];
+    DirMatrix dir = new DirMatrix(n, m);
 
     int maxScore = 0;
     int maxRow = 0;
@@ -208,9 +232,9 @@ public final class SeqSmith {
         ms0 += gapCost(col, gapOpen, gapExtend);
       }
       boolean clip = mode == Mode.LOCAL;
-      int[] c0 = computeCell(ms0, 0, col, vgap, hgapScore, hgapPos, clip);
+      int[] c0 = computeCell(ms0, vgap[0], hgapScore, 0, clip);
       curr[0] = c0[0];
-      dir[col][0] = c0[1];
+      dir.set(col, 0, c0[1]);
       if (mode == Mode.LOCAL && curr[0] >= maxScore) {
         maxScore = curr[0];
         maxRow = 0;
@@ -220,9 +244,9 @@ public final class SeqSmith {
 
       for (int row = 1; row < m; row++) {
         int ms = prev[row - 1] + matchScore(sa, sb, matrix, row, col);
-        int[] res = computeCell(ms, row, col, vgap, hgapScore, hgapPos, clip);
+        int[] res = computeCell(ms, vgap[0], hgapScore, row, clip);
         curr[row] = res[0];
-        dir[col][row] = res[1];
+        dir.set(col, row, res[1]);
         if (mode == Mode.LOCAL && curr[row] >= maxScore) {
           maxScore = curr[row];
           maxRow = row;
@@ -266,22 +290,22 @@ public final class SeqSmith {
   }
 
   /**
-   * Returns {@code [score, direction]} where direction is seq-smith's encoding:
-   * {@code 0} MATCH, {@code >0} GapB(len), {@code <0} GapA(len).
+   * Returns {@code [score, direction]} where direction is the 2-bit encoding:
+   * {@link #DIR_MATCH}, {@link #DIR_GAP_A}, {@link #DIR_GAP_B}, or {@link #DIR_STOP}.
    */
   private static int[] computeCell(
-      int score, int row, int col, int[] vgap, int[] hgapScore, int[] hgapPos, boolean clip) {
-    int dir = MATCH;
-    if (score < vgap[0]) {
-      score = vgap[0];
-      dir = -Math.max(1, row - vgap[1]); // GapA(len), negative
+      int score, int vgapScore, int[] hgapScore, int row, boolean clip) {
+    int dir = DIR_MATCH;
+    if (score < vgapScore) {
+      score = vgapScore;
+      dir = DIR_GAP_A;
     }
     if (score < hgapScore[row]) {
       score = hgapScore[row];
-      dir = Math.max(1, col - hgapPos[row]); // GapB(len), positive
+      dir = DIR_GAP_B;
     }
     if (clip && score < 0) {
-      return new int[] {0, STOP};
+      return new int[] {0, DIR_STOP};
     }
     return new int[] {score, dir};
   }
@@ -310,28 +334,37 @@ public final class SeqSmith {
   }
 
   private static List<Fragment> traceback(
-      int[][] dir, int startCol, int startRow, boolean globalA, boolean globalB) {
+      DirMatrix dir, int startCol, int startRow, boolean globalA, boolean globalB) {
     List<Fragment> result = new ArrayList<>();
     int sCol = startCol;
     int sRow = startRow;
-    int dKind = MATCH;
+    int dKind = DIR_MATCH;
 
     while (sCol >= 0 && sRow >= 0) {
-      int d = dir[sCol][sRow];
+      int d = dir.get(sCol, sRow);
       dKind = d;
 
-      if (d == STOP) {
+      if (d == DIR_STOP) {
         break;
       }
-      if (d < 0) { // GapA(len): consume B (query)
-        int len = -d;
-        sRow -= len;
+      if (d == DIR_GAP_A) {
+        // 竖 gap：消耗 B（query），向上逐格走并合并连续同方向格。
+        int len = 0;
+        while (sRow >= 0 && dir.get(sCol, sRow) == DIR_GAP_A) {
+          sRow--;
+          len++;
+        }
         result.add(new Fragment(FragmentType.AGap, sCol + 1, sRow + 1, len));
-      } else if (d > 0) { // GapB(len): consume A (reference)
-        int len = d;
-        sCol -= len;
+      } else if (d == DIR_GAP_B) {
+        // 横 gap：消耗 A（reference），向左逐格走并合并连续同方向格。
+        int len = 0;
+        while (sCol >= 0 && dir.get(sCol, sRow) == DIR_GAP_B) {
+          sCol--;
+          len++;
+        }
         result.add(new Fragment(FragmentType.BGap, sCol + 1, sRow + 1, len));
-      } else { // Match run
+      } else {
+        // 对角线匹配：对角逐格走并合并连续 Match。
         int count = 0;
         while (true) {
           sCol--;
@@ -340,7 +373,7 @@ public final class SeqSmith {
           if (sCol < 0 || sRow < 0) {
             break;
           }
-          if (dir[sCol][sRow] != MATCH) {
+          if (dir.get(sCol, sRow) != DIR_MATCH) {
             break;
           }
         }
@@ -348,7 +381,7 @@ public final class SeqSmith {
       }
     }
 
-    if (dKind != STOP) {
+    if (dKind != DIR_STOP) {
       if (globalB && sRow >= 0) {
         result.add(new Fragment(FragmentType.AGap, 0, 0, sRow + 1));
       }
@@ -802,7 +835,7 @@ public final class SeqSmith {
     int[] curr = new int[m];
     int[] hgapScore = new int[m];
     int[] hgapPos = new int[m];
-    int[][] dir = new int[n][m];
+    DirMatrix dir = new DirMatrix(n, m);
 
     int maxScore = 0;
     int maxRow = 0;
@@ -837,9 +870,9 @@ public final class SeqSmith {
         ms0 += gapCost(col, gapOpen, gapExtend);
       }
       boolean clip = mode == Mode.LOCAL;
-      int[] c0 = computeCell(ms0, 0, col, vgap, hgapScore, hgapPos, clip);
+      int[] c0 = computeCell(ms0, vgap[0], hgapScore, 0, clip);
       curr[0] = c0[0];
-      dir[col][0] = c0[1];
+      dir.set(col, 0, c0[1]);
       if (mode == Mode.LOCAL && curr[0] >= maxScore) {
         maxScore = curr[0];
         maxRow = 0;
@@ -849,9 +882,9 @@ public final class SeqSmith {
 
       for (int row = 1; row < m; row++) {
         int ms = prev[row - 1] + matchScore.applyAsInt(sa[col], sb[row]);
-        int[] res = computeCell(ms, row, col, vgap, hgapScore, hgapPos, clip);
+        int[] res = computeCell(ms, vgap[0], hgapScore, row, clip);
         curr[row] = res[0];
-        dir[col][row] = res[1];
+        dir.set(col, row, res[1]);
         if (mode == Mode.LOCAL && curr[row] >= maxScore) {
           maxScore = curr[row];
           maxRow = row;
