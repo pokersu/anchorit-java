@@ -28,6 +28,7 @@ public final class NativeAncorit {
   private static final MethodHandle ANNOTATE;
   private static final MethodHandle LOCATE;
   private static final MethodHandle LOCATE_MANY;
+  private static final MethodHandle LOCATE_WITH_COVERAGE;
   private static final MethodHandle FREE;
 
   static {
@@ -43,6 +44,9 @@ public final class NativeAncorit {
     LOCATE_MANY = linker.downcallHandle(
         lib.find("ancorit_locate_many").orElseThrow(),
         FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    LOCATE_WITH_COVERAGE = linker.downcallHandle(
+        lib.find("ancorit_locate_with_coverage").orElseThrow(),
+        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BYTE, ValueLayout.JAVA_DOUBLE));
     FREE = linker.downcallHandle(
         lib.find("ancorit_free").orElseThrow(),
         FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
@@ -122,6 +126,38 @@ public final class NativeAncorit {
       MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val, p);
       if (result.address() == 0) {
         throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
+      }
+      try {
+        return result.reinterpret(MAX_RESULT_BYTES).getUtf8String(0);
+      } finally {
+        FREE.invokeExact(result);
+      }
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (Throwable t) {
+      throw new RuntimeException(t);
+    }
+  }
+
+  /**
+   * Locate with an explicit value-coverage threshold (0.0..1.0).
+   *
+   * @param valueCoverage minimum fraction of the value's normalized length that
+   *     must align before value-level refinement is trusted; lower is more tolerant
+   *     of LLM rewrites (e.g. 0.5), higher is stricter (e.g. 0.8 for bbox estimation)
+   */
+  public static String locate(
+      String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment units = arena.allocateUtf8String(unitsJson);
+      MemorySegment ctx = arena.allocateUtf8String(context);
+      MemorySegment val = arena.allocateUtf8String(value);
+      byte p = (byte) (precise ? 1 : 0);
+
+      MemorySegment result =
+          (MemorySegment) LOCATE_WITH_COVERAGE.invokeExact(units, ctx, val, p, valueCoverage);
+      if (result.address() == 0) {
+        throw new IllegalArgumentException("ancorit_locate_with_coverage failed (bad units JSON?)");
       }
       try {
         return result.reinterpret(MAX_RESULT_BYTES).getUtf8String(0);
