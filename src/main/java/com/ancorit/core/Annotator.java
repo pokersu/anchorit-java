@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  */
 public final class Annotator {
 
-  private static final Pattern MATH = Pattern.compile("(\\$\\$[\\s\\S]+?\\$\\$|\\$[^$]+?\\$)");
+  private static final Pattern MATH =
+      Pattern.compile("(\\$\\$.*?\\$\\$|\\$[^$]+?\\$)", Pattern.DOTALL);
 
   private Annotator() {}
 
@@ -81,29 +82,43 @@ public final class Annotator {
       insertions.add(new Insertion(end, true, end - start, s.index(), "</span>"));
     }
 
-    insertions.sort(
-        (x, y) -> {
-          int c = Integer.compare(y.position(), x.position());
-          if (c != 0) {
-            return c;
-          }
-          c = Boolean.compare(x.isClosing(), y.isClosing());
-          if (c != 0) {
-            return c;
-          }
-          c = x.isClosing()
-              ? Integer.compare(y.length(), x.length())
-              : Integer.compare(x.length(), y.length());
-          if (c != 0) {
-            return c;
-          }
-          return x.isClosing() ? Integer.compare(x.index(), y.index()) : Integer.compare(y.index(), x.index());
-        });
+    // Sort into final left-to-right output order: ascending position, and for
+    // tags sharing a position the reverse of the old reverse-insertion order
+    // (matches Rust annotate_core's linear rebuild).
+    insertions.sort((x, y) -> compareInsertion(y, x));
 
-    StringBuilder sb = new StringBuilder(text);
+    int extra = 0;
     for (Insertion ins : insertions) {
-      sb.insert(ins.position(), ins.tag());
+      extra += ins.tag().length();
     }
+    StringBuilder sb = new StringBuilder(text.length() + extra);
+    int cursor = 0;
+    for (Insertion ins : insertions) {
+      sb.append(text, cursor, ins.position());
+      sb.append(ins.tag());
+      cursor = ins.position();
+    }
+    sb.append(text, cursor, text.length());
     return sb.toString();
+  }
+
+  /** Order in which insertions were applied by the old reverse-position loop. */
+  private static int compareInsertion(Insertion x, Insertion y) {
+    int c = Integer.compare(y.position(), x.position());
+    if (c != 0) {
+      return c;
+    }
+    c = Boolean.compare(x.isClosing(), y.isClosing());
+    if (c != 0) {
+      return c;
+    }
+    c =
+        x.isClosing()
+            ? Integer.compare(y.length(), x.length())
+            : Integer.compare(x.length(), y.length());
+    if (c != 0) {
+      return c;
+    }
+    return x.isClosing() ? Integer.compare(x.index(), y.index()) : Integer.compare(y.index(), x.index());
   }
 }

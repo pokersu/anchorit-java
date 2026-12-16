@@ -20,6 +20,10 @@ public record NormalizedText(int[] codepoints, int[] sourceMap, String alphabet)
     return codepoints.length;
   }
 
+  public boolean isEmpty() {
+    return codepoints.length == 0;
+  }
+
   /** True when every normalized code point is ASCII, so the dense byte matrix applies. */
   public boolean isAsciiOnly() {
     for (int cp : codepoints) {

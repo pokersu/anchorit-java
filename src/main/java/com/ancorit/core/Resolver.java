@@ -102,7 +102,8 @@ public final class Resolver {
       if (ascii) {
         int[] out = new int[bytes.length];
         for (int i = 0; i < bytes.length; i++) {
-          out[i] = TextNormalizer.ALIGN_ALPHABET_STRICT.charAt(bytes[i] & 0xFF);
+          int b = bytes[i] & 0xFF;
+          out[i] = b == MASK_BYTE ? MASK_CP : TextNormalizer.ALIGN_ALPHABET_STRICT.charAt(b);
         }
         return out;
       }
@@ -116,6 +117,22 @@ public final class Resolver {
     }
     return SeqSmith.localAlignUnicodeMasked(
         text.asCodepoints(), query.asCodepoints(), GAP_OPEN, GAP_EXTEND);
+  }
+
+  /**
+   * Rust {@code found.sort_by_cached_key(|l| encode_location(l)); found.dedup();}:
+   * sort by compact location encoding (stable), then drop adjacent duplicates.
+   */
+  private static List<Location> sortAndDedup(List<Location> found) {
+    List<Location> sorted = new ArrayList<>(found);
+    sorted.sort(Comparator.comparing(Locations::encode));
+    List<Location> out = new ArrayList<>();
+    for (Location l : sorted) {
+      if (out.isEmpty() || !out.get(out.size() - 1).equals(l)) {
+        out.add(l);
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------
@@ -134,7 +151,7 @@ public final class Resolver {
 
   private static List<Location> fuzzyResolveQuote(
       NormalizedText normText, List<ValidationSpan> validationMap, String quote) {
-    String clean = quote.strip();
+    String clean = TextNormalizer.rustTrim(quote);
     if (clean.isEmpty()) {
       return List.of();
     }
@@ -170,7 +187,7 @@ public final class Resolver {
         return List.of();
       }
     }
-    return found.stream().distinct().sorted(Comparator.comparing(Object::toString)).toList();
+    return sortAndDedup(found);
   }
 
   private static int processAlignment(
@@ -220,7 +237,7 @@ public final class Resolver {
   }
 
   public static boolean isQuoteGrounded(String text, String quote, int minScore, double failCoverage) {
-    String clean = quote.strip();
+    String clean = TextNormalizer.rustTrim(quote);
     if (clean.isEmpty()) {
       return false;
     }
@@ -264,7 +281,7 @@ public final class Resolver {
 
   public static Span locateQuoteSpan(
       String text, String quote, int minScore, double warnCoverage, double failCoverage) {
-    String clean = quote.strip();
+    String clean = TextNormalizer.rustTrim(quote);
     if (clean.isEmpty()) {
       return null;
     }
@@ -309,7 +326,7 @@ public final class Resolver {
       int minScore,
       double warnCoverage,
       double failCoverage) {
-    String clean = quote.strip();
+    String clean = TextNormalizer.rustTrim(quote);
     if (clean.isEmpty()) {
       return List.of();
     }
@@ -374,6 +391,6 @@ public final class Resolver {
     if (matchedLen < totalLen * warnCoverage && matchedLen < totalLen * failCoverage) {
       return List.of();
     }
-    return found.stream().distinct().sorted(Comparator.comparing(Object::toString)).toList();
+    return sortAndDedup(found);
   }
 }

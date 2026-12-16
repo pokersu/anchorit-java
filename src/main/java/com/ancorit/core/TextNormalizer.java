@@ -31,10 +31,10 @@ public final class TextNormalizer {
 
   /** HTML comments / tags (anchorite's {@code _HTML_TAG_RE}). */
   private static final Pattern HTML_TAG =
-      Pattern.compile("<!--.*?-->|</?[A-Za-z][A-Za-z0-9:-]*(?:\\s[^<>]*)?/?>", Pattern.DOTALL);
+      Pattern.compile("<!--.*?-->|</?[A-Za-z][A-Za-z0-9:-]*(?:\\s[^<>]*)?/?>", Pattern.DOTALL | Pattern.UNICODE_CHARACTER_CLASS);
 
   /** Inline Markdown links {@code [text](url)} (anchorite's {@code _MD_LINK_RE}). */
-  private static final Pattern MD_LINK = Pattern.compile("\\[([^\\]\\n]+)\\]\\(([^)\\n]*)\\)");
+  private static final Pattern MD_LINK = Pattern.compile("\\[([^\\]\\n]+)\\]\\(([^)\\n]*)\\)", Pattern.UNICODE_CHARACTER_CLASS);
 
   /** ASCII-only lowercase: A-Z become a-z, everything else is unchanged (mirrors
    *  the Rust port's {@code to_ascii_lowercase}, avoiding multi-char Unicode folds). */
@@ -42,12 +42,264 @@ public final class TextNormalizer {
     return (cp >= 'A' && cp <= 'Z') ? cp + ('a' - 'A') : cp;
   }
 
-  /** True for Unicode general-category M* (combining marks). */
-  private static boolean isCombiningMark(int cp) {
+  /** True for Unicode general-category M* (combining marks); mirrors Rust is_mark. */
+  public static boolean isCombiningMark(int cp) {
     int type = Character.getType(cp);
     return type == Character.NON_SPACING_MARK
         || type == Character.COMBINING_SPACING_MARK
         || type == Character.ENCLOSING_MARK;
+  }
+
+  /**
+   * Mirrors Rust {@code char::is_alphanumeric}: the Alphabetic property or
+   * general category N* (Nd / Nl / No). Java's {@link Character#isLetterOrDigit}
+   * only covers L* + Nd and differs on Nl / No / Other_Alphabetic.
+   */
+  public static boolean isRustAlphanumeric(int cp) {
+    if (Character.isAlphabetic(cp)) {
+      return true;
+    }
+    int type = Character.getType(cp);
+    return type == Character.DECIMAL_DIGIT_NUMBER
+        || type == Character.LETTER_NUMBER
+        || type == Character.OTHER_NUMBER;
+  }
+
+  /**
+   * Mirrors Rust {@code char::is_whitespace} (Unicode White_Space property),
+   * matching {@code str::trim} / {@code trim_start} / {@code trim_end}.
+   */
+  public static boolean isRustWhitespace(int cp) {
+    return (cp >= 0x09 && cp <= 0x0D)
+        || cp == 0x20
+        || cp == 0x85
+        || cp == 0xA0
+        || cp == 0x1680
+        || (cp >= 0x2000 && cp <= 0x200A)
+        || cp == 0x2028
+        || cp == 0x2029
+        || cp == 0x202F
+        || cp == 0x205F
+        || cp == 0x3000;
+  }
+
+  /** Mirrors Rust {@code str::trim}. */
+  public static String rustTrim(String s) {
+    int start = rustTrimStartIndex(s);
+    int end = rustTrimEndIndex(s, start);
+    return s.substring(start, end);
+  }
+
+  /** Mirrors Rust {@code str::trim_start}. */
+  public static String rustTrimStart(String s) {
+    return s.substring(rustTrimStartIndex(s));
+  }
+
+  /** Mirrors Rust {@code s.trim().is_empty()}: true when every code point is Rust whitespace. */
+  public static boolean isRustBlank(String s) {
+    for (int i = 0; i < s.length(); ) {
+      int cp = s.codePointAt(i);
+      if (!isRustWhitespace(cp)) {
+        return false;
+      }
+      i += Character.charCount(cp);
+    }
+    return true;
+  }
+
+  /** Mirrors Rust {@code f64::round} (ties away from zero). */
+  public static double rustRound(double x) {
+    if (Double.isNaN(x) || Double.isInfinite(x) || x == 0.0) {
+      return x;
+    }
+    if (x > 0) {
+      double f = Math.floor(x);
+      return (x - f >= 0.5) ? f + 1.0 : f;
+    }
+    double c = Math.ceil(x);
+    return (c - x >= 0.5) ? c - 1.0 : c;
+  }
+
+  /** Mirrors Rust {@code x.round() as i64} (saturating cast). */
+  public static long rustRoundToLong(double x) {
+    if (Double.isNaN(x)) {
+      return 0L;
+    }
+    double r = rustRound(x);
+    if (r >= 9223372036854775808.0) {
+      return Long.MAX_VALUE;
+    }
+    if (r <= -9223372036854775808.0) {
+      return Long.MIN_VALUE;
+    }
+    return (long) r;
+  }
+
+  /** Mirrors Rust {@code x.round() as i32} (saturating cast). */
+  public static int rustRoundToInt(double x) {
+    if (Double.isNaN(x)) {
+      return 0;
+    }
+    double r = rustRound(x);
+    if (r >= 2147483648.0) {
+      return Integer.MAX_VALUE;
+    }
+    if (r <= -2147483648.0) {
+      return Integer.MIN_VALUE;
+    }
+    return (int) r;
+  }
+
+  /**
+   * Mirrors Rust {@code str::parse::<i64>()}: optional sign, ASCII digits,
+   * no surrounding space, overflow fails; returns {@code fallback} on failure.
+   */
+  public static long parseRustLong(String s, long fallback) {
+    if (s == null || s.isEmpty()) {
+      return fallback;
+    }
+    int i = 0;
+    int n = s.length();
+    if (s.charAt(0) == '+' || s.charAt(0) == '-') {
+      i = 1;
+    }
+    if (i >= n) {
+      return fallback;
+    }
+    for (int j = i; j < n; j++) {
+      char c = s.charAt(j);
+      if (c < '0' || c > '9') {
+        return fallback;
+      }
+    }
+    try {
+      return Long.parseLong(s);
+    } catch (NumberFormatException e) {
+      return fallback;
+    }
+  }
+
+  /**
+   * Mirrors Rust {@code s.parse::<usize>().ok()} on a 64-bit target; values
+   * above {@code Long.MAX_VALUE} saturate to {@code Long.MAX_VALUE} (only used
+   * for byte-index bounds checks, where any such value is out of range).
+   * Returns {@code null} when parsing fails.
+   */
+  public static Long parseRustUsize(String s) {
+    if (s == null || s.isEmpty()) {
+      return null;
+    }
+    int i = (s.charAt(0) == '+') ? 1 : 0;
+    if (i >= s.length()) {
+      return null;
+    }
+    for (int j = i; j < s.length(); j++) {
+      char c = s.charAt(j);
+      if (c < '0' || c > '9') {
+        return null;
+      }
+    }
+    try {
+      java.math.BigInteger v = new java.math.BigInteger(s.substring(i));
+      java.math.BigInteger max = java.math.BigInteger.valueOf(Long.MAX_VALUE);
+      return v.compareTo(max) > 0 ? Long.MAX_VALUE : v.longValue();
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  /** Mirrors Rust {@code str::lines()} ({@code \n} / {@code \r\n}; trailing newline adds no line). */
+  public static List<String> rustLines(String s) {
+    List<String> lines = new ArrayList<>();
+    int n = s.length();
+    int start = 0;
+    for (int i = 0; i < n; i++) {
+      if (s.charAt(i) == '\n') {
+        int end = i;
+        if (end > start && s.charAt(end - 1) == '\r') {
+          end--;
+        }
+        lines.add(s.substring(start, end));
+        start = i + 1;
+      }
+    }
+    if (start < n) {
+      lines.add(s.substring(start));
+    }
+    return lines;
+  }
+
+  /** Mirrors Rust {@code &str} Ord: lexicographic comparison by Unicode code point. */
+  public static int rustStringCompare(String a, String b) {
+    int i = 0;
+    int j = 0;
+    while (i < a.length() && j < b.length()) {
+      int ca = a.codePointAt(i);
+      int cb = b.codePointAt(j);
+      if (ca != cb) {
+        return Integer.compare(ca, cb);
+      }
+      i += Character.charCount(ca);
+      j += Character.charCount(cb);
+    }
+    return Boolean.compare(i < a.length(), j < b.length());
+  }
+
+  /** UTF-8 encoded length of one code point. */
+  public static int utf8Len(int cp) {
+    if (cp <= 0x7F) {
+      return 1;
+    }
+    if (cp <= 0x7FF) {
+      return 2;
+    }
+    if (cp <= 0xFFFF) {
+      return 3;
+    }
+    return 4;
+  }
+
+  private static int rustTrimStartIndex(String s) {
+    int i = 0;
+    while (i < s.length()) {
+      int cp = s.codePointAt(i);
+      if (!isRustWhitespace(cp)) {
+        break;
+      }
+      i += Character.charCount(cp);
+    }
+    return i;
+  }
+
+  private static int rustTrimEndIndex(String s, int start) {
+    int end = s.length();
+    while (end > start) {
+      int cp = s.codePointBefore(end);
+      if (!isRustWhitespace(cp)) {
+        break;
+      }
+      end -= Character.charCount(cp);
+    }
+    return end;
+  }
+
+  /**
+   * True when a char folds to a space in strict normalization: its NFKD
+   * decomposition contains neither an alphanumeric code point nor a combining
+   * mark (mirrors Rust {@code folds_to_space}).
+   */
+  public static boolean foldsToSpace(int cp) {
+    String decomposed =
+        java.text.Normalizer.normalize(
+            new String(Character.toChars(cp)), java.text.Normalizer.Form.NFKD);
+    for (int k = 0; k < decomposed.length(); ) {
+      int d = decomposed.codePointAt(k);
+      k += Character.charCount(d);
+      if (isRustAlphanumeric(d) || isCombiningMark(d)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -63,7 +315,7 @@ public final class TextNormalizer {
       int dcp = decomposed.codePointAt(k);
       int dcount = Character.charCount(dcp);
       int lower = asciiLower(dcp);
-      if (Character.isLetterOrDigit(lower)) {
+      if (isRustAlphanumeric(lower)) {
         out.appendCodePoint(lower);
       }
       k += dcount;
@@ -129,7 +381,7 @@ public final class TextNormalizer {
         int dcp = decomposed.codePointAt(k);
         int dcount = Character.charCount(dcp);
         int lower = asciiLower(dcp);
-        if (Character.isLetterOrDigit(lower)) {
+        if (isRustAlphanumeric(lower)) {
           out.appendCodePoint(lower);
           map.add(i);
           pendingSpace = false;
@@ -205,7 +457,7 @@ public final class TextNormalizer {
         int dcp = decomposed.codePointAt(k);
         int dcount = Character.charCount(dcp);
         int lower = asciiLower(dcp);
-        if (Character.isLetterOrDigit(lower)) {
+        if (isRustAlphanumeric(lower)) {
           out.appendCodePoint(lower);
           map.add(i);
         }

@@ -1,5 +1,9 @@
 package com.ancorit.nativeffi;
 
+import com.ancorit.Ancorit;
+import com.ancorit.core.Locator;
+import com.ancorit.core.TextUnit;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -7,24 +11,35 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.util.List;
 
 /**
- * FFM binding to the Rust core (libanchorit_rs.dylib).
+ * FFM binding to the Rust core (libanchorit_rs.dylib), with a pure-Java
+ * fallback so the whole API works even when the native library is absent.
+ *
+ * <p>If the dylib cannot be loaded (missing file, wrong platform, or
+ * {@code -Dancorit.native.disabled=true}), every method transparently calls the
+ * pure-Java implementation ({@link Locator} / {@link Ancorit}) which is kept
+ * 1:1 aligned with anchorit-rs.
  *
  * <p>JDK 21 note: the Foreign Function &amp; Memory API is preview here, so compile
  * and run with {@code --enable-preview}. On JDK 22+ it is stable.
- *
- * <p>Build the Rust side first: {@code cargo build --release} in anchorit-rs, then
- * point {@link #LIB_PATH} at {@code /Users/pokersu/Projects/ancorit/anchorit-java/libanchorit_rs.dylib}
- * (macOS; {@code .so} on Linux, {@code .dll} on Windows).
  */
 public final class NativeAncorit {
 
-  private static final String LIB_PATH = "/Users/pokersu/Projects/ancorit/anchorit-java/libanchorit_rs.dylib";
+  /** Overridable with {@code -Dancorit.native.lib=...}; defaults to the Java project dir. */
+  private static final String DEFAULT_LIB_PATH =
+      "/Users/pokersu/Projects/ancorit/anchorit-java/libanchorit_rs.dylib";
 
   /** Rust 返回结果字符串的最大缓冲（批量 locateMany 结果会超过 1MB）。 */
   private static final long MAX_RESULT_BYTES = 64L * 1024 * 1024;
 
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  /** When true every call uses the pure-Java path even if the dylib is loaded. */
+  private static volatile boolean forceJava = false;
+
+  private static final boolean NATIVE_AVAILABLE;
   private static final MethodHandle ANNOTATE;
   private static final MethodHandle LOCATE;
   private static final MethodHandle LOCATE_MANY;
@@ -32,30 +47,94 @@ public final class NativeAncorit {
   private static final MethodHandle FREE;
 
   static {
-    System.load(LIB_PATH);
-    Linker linker = Linker.nativeLinker();
-    SymbolLookup lib = SymbolLookup.loaderLookup();
-    ANNOTATE = linker.downcallHandle(
-        lib.find("ancorit_annotate").orElseThrow(),
-        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-    LOCATE = linker.downcallHandle(
-        lib.find("ancorit_locate").orElseThrow(),
-        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BYTE));
-    LOCATE_MANY = linker.downcallHandle(
-        lib.find("ancorit_locate_many").orElseThrow(),
-        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-    LOCATE_WITH_COVERAGE = linker.downcallHandle(
-        lib.find("ancorit_locate_with_coverage").orElseThrow(),
-        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BYTE, ValueLayout.JAVA_DOUBLE));
-    FREE = linker.downcallHandle(
-        lib.find("ancorit_free").orElseThrow(),
-        FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+    boolean nativeOk = !Boolean.getBoolean("ancorit.native.disabled");
+    MethodHandle annotate = null;
+    MethodHandle locate = null;
+    MethodHandle locateMany = null;
+    MethodHandle locateWithCoverage = null;
+    MethodHandle free = null;
+
+    if (nativeOk) {
+      try {
+        String libPath = System.getProperty("ancorit.native.lib", DEFAULT_LIB_PATH);
+        System.load(libPath);
+        Linker linker = Linker.nativeLinker();
+        SymbolLookup lib = SymbolLookup.loaderLookup();
+        annotate =
+            linker.downcallHandle(
+                lib.find("ancorit_annotate").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        locate =
+            linker.downcallHandle(
+                lib.find("ancorit_locate").orElseThrow(),
+                FunctionDescriptor.of(
+                    ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS,
+                    ValueLayout.JAVA_BYTE));
+        locateMany =
+            linker.downcallHandle(
+                lib.find("ancorit_locate_many").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        locateWithCoverage =
+            linker.downcallHandle(
+                lib.find("ancorit_locate_with_coverage").orElseThrow(),
+                FunctionDescriptor.of(
+                    ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS,
+                    ValueLayout.JAVA_BYTE,
+                    ValueLayout.JAVA_DOUBLE));
+        free =
+            linker.downcallHandle(
+                lib.find("ancorit_free").orElseThrow(),
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+      } catch (Throwable t) {
+        // Fall back to the pure-Java implementation below.
+        annotate = null;
+        locate = null;
+        locateMany = null;
+        locateWithCoverage = null;
+        free = null;
+      }
+    }
+
+    NATIVE_AVAILABLE = annotate != null;
+    ANNOTATE = annotate;
+    LOCATE = locate;
+    LOCATE_MANY = locateMany;
+    LOCATE_WITH_COVERAGE = locateWithCoverage;
+    FREE = free;
   }
 
   private NativeAncorit() {}
 
+  /** True when the native Rust library was loaded; false means the pure-Java path is used. */
+  public static boolean isNativeAvailable() {
+    return NATIVE_AVAILABLE;
+  }
+
+  /**
+   * Explicitly select the implementation used by this class: {@code true} uses
+   * the Rust dynamic library when available (falling back to pure Java if it
+   * was not loaded), {@code false} forces the pure-Java implementation.
+   */
+  public static void setUseNative(boolean useNative) {
+    forceJava = !useNative;
+  }
+
+  /** True when calls currently go through the Rust library (loaded and not forced to Java). */
+  public static boolean isUsingNative() {
+    return NATIVE_AVAILABLE && !forceJava;
+  }
+
   /** Align {@code unitsJson} onto {@code markdown}; returns the annotated Markdown. */
   public static String annotate(String markdown, String unitsJson) {
+    if (!isUsingNative()) {
+      return javaAnnotate(markdown, unitsJson);
+    }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment md = arena.allocateUtf8String(markdown);
       MemorySegment units = arena.allocateUtf8String(unitsJson);
@@ -117,6 +196,9 @@ public final class NativeAncorit {
    * @return a JSON array of matches
    */
   public static String locate(String unitsJson, String context, String value, boolean precise) {
+    if (!isUsingNative()) {
+      return javaLocate(unitsJson, context, value, precise, Locator.DEFAULT_VALUE_COVERAGE);
+    }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
@@ -148,6 +230,9 @@ public final class NativeAncorit {
    */
   public static String locate(
       String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+    if (!isUsingNative()) {
+      return javaLocate(unitsJson, context, value, precise, valueCoverage);
+    }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
@@ -179,6 +264,9 @@ public final class NativeAncorit {
    * @return {@code [{"context","value","matches":[...]}]}
    */
   public static String locateMany(String unitsJson, String queriesJson) {
+    if (!isUsingNative()) {
+      return Locator.locateMany(unitsJson, queriesJson);
+    }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment queries = arena.allocateUtf8String(queriesJson);
@@ -197,6 +285,41 @@ public final class NativeAncorit {
     } catch (Throwable t) {
       throw new RuntimeException(t);
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // Pure-Java fallback (same responses as the FFI entry points)
+  // ---------------------------------------------------------------------
+
+  private static String javaAnnotate(String markdown, String unitsJson) {
+    List<TextUnit> units;
+    try {
+      units = Locator.parseUnits(unitsJson);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("ancorit_annotate failed (bad units JSON?)", e);
+    }
+    String annotated = Ancorit.annotate(markdown, units);
+    try {
+      // FFI returns a JSON-encoded string (serde_json::to_string of the Markdown).
+      return MAPPER.writeValueAsString(annotated);
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  private static String javaLocate(
+      String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+    List<TextUnit> units;
+    try {
+      units = Locator.parseUnits(unitsJson);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)", e);
+    }
+    if (units.isEmpty()) {
+      // FFI returns null for an empty units array.
+      throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
+    }
+    return Locator.locate(unitsJson, context, value, precise, valueCoverage);
   }
 
   public static void main(String[] args) {

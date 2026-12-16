@@ -120,44 +120,40 @@ public final class AlignmentEngine {
     return out;
   }
 
+  /**
+   * Per-pair dual-path dispatch, mirroring Rust {@code Seq} + {@code sequence::*}
+   * (byte matrix only when both sequences are pure ASCII, Unicode rule scoring otherwise).
+   */
   private static List<Alignment> alignLocalGlobalMany(int[] frag, List<int[]> queries) {
-    boolean ascii = isAsciiOnly(frag);
+    boolean fragAscii = isAsciiOnly(frag);
+    byte[] fb = fragAscii ? encodeAscii(frag) : null;
+    List<Alignment> out = new ArrayList<>(queries.size());
     for (int[] q : queries) {
-      if (!isAsciiOnly(q)) {
-        ascii = false;
-        break;
+      if (fragAscii && isAsciiOnly(q)) {
+        out.add(
+            SeqSmith.localGlobalAlign(
+                fb, encodeAscii(q), TextNormalizer.SCORE_MATRIX_STRICT, GAP_OPEN, GAP_EXTEND));
+      } else {
+        out.add(SeqSmith.localGlobalAlignUnicode(frag, q, GAP_OPEN, GAP_EXTEND));
       }
     }
-    if (ascii) {
-      byte[] fb = encodeAscii(frag);
-      List<byte[]> qb = new ArrayList<>(queries.size());
-      for (int[] q : queries) {
-        qb.add(encodeAscii(q));
-      }
-      return SeqSmith.localGlobalAlignMany(
-          fb, qb, TextNormalizer.SCORE_MATRIX_STRICT, GAP_OPEN, GAP_EXTEND, null);
-    }
-    return SeqSmith.localGlobalAlignManyUnicode(frag, queries, GAP_OPEN, GAP_EXTEND);
+    return out;
   }
 
   private static List<List<Alignment>> alignTopKMany(int[] frag, List<int[]> queries) {
-    boolean ascii = isAsciiOnly(frag);
+    boolean fragAscii = isAsciiOnly(frag);
+    byte[] fb = fragAscii ? encodeAscii(frag) : null;
+    List<List<Alignment>> out = new ArrayList<>(queries.size());
     for (int[] q : queries) {
-      if (!isAsciiOnly(q)) {
-        ascii = false;
-        break;
+      if (fragAscii && isAsciiOnly(q)) {
+        out.add(
+            SeqSmith.topKUngappedLocalAlign(
+                fb, encodeAscii(q), TextNormalizer.SCORE_MATRIX_STRICT, 2, false, false));
+      } else {
+        out.add(SeqSmith.topKUngappedLocalAlignUnicode(frag, q, 2, false, false));
       }
     }
-    if (ascii) {
-      byte[] fb = encodeAscii(frag);
-      List<byte[]> qb = new ArrayList<>(queries.size());
-      for (int[] q : queries) {
-        qb.add(encodeAscii(q));
-      }
-      return SeqSmith.topKUngappedLocalAlignMany(
-          fb, qb, TextNormalizer.SCORE_MATRIX_STRICT, 2, null, false, false);
-    }
-    return SeqSmith.topKUngappedLocalAlignManyUnicode(frag, queries, 2, false, false);
+    return out;
   }
 
   private static DocumentFragment makeDocumentFragment(
@@ -493,7 +489,7 @@ public final class AlignmentEngine {
       return List.of();
     }
 
-    int maxOrder = 0;
+    int maxOrder = units.isEmpty() ? 0 : Integer.MIN_VALUE;
     for (TextUnit u : units) {
       maxOrder = Math.max(maxOrder, u.sourceIndex());
     }

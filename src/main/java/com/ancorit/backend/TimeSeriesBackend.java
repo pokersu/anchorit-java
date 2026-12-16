@@ -1,9 +1,9 @@
 package com.ancorit.backend;
 
+import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import com.ancorit.core.TimeLocation;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,8 +23,6 @@ import java.util.List;
  */
 public final class TimeSeriesBackend {
 
-  private static final ObjectMapper MAPPER = new ObjectMapper();
-
   private TimeSeriesBackend() {}
 
   /** Granularity for Whisper-style input. */
@@ -35,17 +33,19 @@ public final class TimeSeriesBackend {
 
   /** Generic timed segments: {@code [{"text","start","end"}]}, times in seconds. */
   public static List<TextUnit> fromSegments(String json) throws IOException {
-    JsonNode root = MAPPER.readTree(json);
+    JsonNode root = BackendJson.readRoot(json);
     List<TextUnit> units = new ArrayList<>();
     int order = 0;
-    for (JsonNode item : root) {
-      String text = item.path("text").asText();
-      if (text.isBlank()) {
-        continue;
+    if (root != null && root.isArray()) {
+      for (JsonNode item : root) {
+        String text = BackendJson.str(item, "text", "");
+        if (text.isEmpty()) {
+          continue;
+        }
+        long startMs = toMs(BackendJson.field(item, "start"));
+        long endMs = toMs(BackendJson.field(item, "end"));
+        units.add(new TextUnit(text, new TimeLocation(startMs, endMs), order++));
       }
-      long startMs = toMs(item, "start");
-      long endMs = toMs(item, "end");
-      units.add(new TextUnit(text, new TimeLocation(startMs, endMs), order++));
     }
     return units;
   }
@@ -57,24 +57,43 @@ public final class TimeSeriesBackend {
 
   /** Whisper-style STT JSON, at segment or word granularity. */
   public static List<TextUnit> fromWhisper(String json, Level level) throws IOException {
-    JsonNode root = MAPPER.readTree(json);
+    JsonNode root = BackendJson.readRoot(json);
     List<TextUnit> units = new ArrayList<>();
     int order = 0;
 
-    for (JsonNode segment : root.path("segments")) {
-      if (level == Level.SEGMENT) {
-        String text = segment.path("text").asText();
-        if (text.isBlank()) {
-          continue;
-        }
-        units.add(new TextUnit(text, new TimeLocation(toMs(segment, "start"), toMs(segment, "end")), order++));
-      } else {
-        for (JsonNode word : segment.path("words")) {
-          String text = word.path("word").asText();
-          if (text.isBlank()) {
+    JsonNode segmentsNode = BackendJson.field(root, "segments");
+    if (segmentsNode != null && segmentsNode.isArray()) {
+      for (JsonNode segment : segmentsNode) {
+        if (level == Level.SEGMENT) {
+          String text = BackendJson.str(segment, "text", "");
+          if (text.isEmpty()) {
             continue;
           }
-          units.add(new TextUnit(text, new TimeLocation(toMs(word, "start"), toMs(word, "end")), order++));
+          units.add(
+              new TextUnit(
+                  text,
+                  new TimeLocation(
+                      toMs(BackendJson.field(segment, "start")),
+                      toMs(BackendJson.field(segment, "end"))),
+                  order++));
+        } else {
+          JsonNode wordsNode = BackendJson.field(segment, "words");
+          if (wordsNode == null || !wordsNode.isArray()) {
+            continue;
+          }
+          for (JsonNode word : wordsNode) {
+            String text = BackendJson.str(word, "word", "");
+            if (text.isEmpty()) {
+              continue;
+            }
+            units.add(
+                new TextUnit(
+                    text,
+                    new TimeLocation(
+                        toMs(BackendJson.field(word, "start")),
+                        toMs(BackendJson.field(word, "end"))),
+                    order++));
+          }
         }
       }
     }
@@ -85,25 +104,26 @@ public final class TimeSeriesBackend {
   public static List<TextUnit> fromSrt(String srt) {
     List<TextUnit> units = new ArrayList<>();
     int order = 0;
-    for (String block : srt.split("\\R\\s*\\R")) {
-      String[] lines = block.split("\\R");
-      for (int i = 0; i < lines.length; i++) {
-        if (!lines[i].contains("-->")) {
+    for (String block : srt.split("\n\n", -1)) {
+      List<String> lines = TextNormalizer.rustLines(block);
+      for (int i = 0; i < lines.size(); i++) {
+        if (!lines.get(i).contains("-->")) {
           continue;
         }
-        String[] parts = lines[i].split("\\s*-->\\s*");
+        String[] parts = lines.get(i).split("-->", -1);
         if (parts.length < 2) {
           continue;
         }
-        long startMs = srtTimestampToMs(parts[0].strip());
-        long endMs = srtTimestampToMs(parts[1].strip());
+        long startMs = srtTimestampToMs(TextNormalizer.rustTrim(parts[0]));
+        long endMs = srtTimestampToMs(TextNormalizer.rustTrim(parts[1]));
         StringBuilder text = new StringBuilder();
-        for (int j = i + 1; j < lines.length; j++) {
-          if (!lines[j].isBlank()) {
-            if (text.length() > 0) {
+        for (int j = i + 1; j < lines.size(); j++) {
+          String t = TextNormalizer.rustTrim(lines.get(j));
+          if (!t.isEmpty()) {
+            if (!text.isEmpty()) {
               text.append(' ');
             }
-            text.append(lines[j].strip());
+            text.append(t);
           }
         }
         if (!text.isEmpty()) {
@@ -115,24 +135,28 @@ public final class TimeSeriesBackend {
     return units;
   }
 
-  private static long toMs(JsonNode node, String field) {
-    JsonNode v = node.get(field);
-    if (v == null) {
-      return 0;
+  /** Mirrors Rust {@code to_ms}: Number * 1000 rounded (ties away), String parsed as i64, else 0. */
+  private static long toMs(JsonNode v) {
+    if (v == null || v.isNull() || v.isMissingNode()) {
+      return 0L;
     }
     if (v.isNumber()) {
-      return Math.round(v.asDouble() * 1000.0);
+      return TextNormalizer.rustRoundToLong(v.doubleValue() * 1000.0);
     }
-    return Long.parseLong(v.asText());
+    if (v.isTextual()) {
+      return TextNormalizer.parseRustLong(v.textValue(), 0L);
+    }
+    return 0L;
   }
 
   private static long srtTimestampToMs(String ts) {
-    String[] hms = ts.split(":");
-    long h = Long.parseLong(hms[0]);
-    long m = Long.parseLong(hms[1]);
-    String[] secMs = hms[2].split(",");
-    long s = Long.parseLong(secMs[0]);
-    long ms = secMs.length > 1 ? Long.parseLong(secMs[1]) : 0;
+    String t = TextNormalizer.rustTrim(ts);
+    String[] hms = t.split(":", -1);
+    long h = TextNormalizer.parseRustLong(hms[0], 0L);
+    long m = TextNormalizer.parseRustLong(hms[1], 0L);
+    String[] secMs = hms[2].split(",", -1);
+    long s = TextNormalizer.parseRustLong(secMs[0], 0L);
+    long ms = secMs.length > 1 ? TextNormalizer.parseRustLong(secMs[1], 0L) : 0L;
     return ((h * 60 + m) * 60 + s) * 1000 + ms;
   }
 }

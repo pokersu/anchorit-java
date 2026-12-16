@@ -75,10 +75,17 @@ class TreeBackendTest {
     assertEquals("Doc title", units.get(0).text());
     assertEquals("First item", units.get(1).text());
     assertEquals("Second item", units.get(2).text());
-    // XPath locates each leaf uniquely
-    assertEquals("/root[1]/title[1]", ((SelectorLocation) units.get(0).location()).selector());
-    assertEquals("/root[1]/items[1]/item[1]", ((SelectorLocation) units.get(1).location()).selector());
-    assertEquals("/root[1]/items[1]/item[2]", ((SelectorLocation) units.get(2).location()).selector());
+    // XPath locates each leaf uniquely (HTML parser wraps the fragment in html/body,
+    // matching anchorit-rs Html::parse_document).
+    assertEquals(
+        "/html[1]/body[1]/root[1]/title[1]",
+        ((SelectorLocation) units.get(0).location()).selector());
+    assertEquals(
+        "/html[1]/body[1]/root[1]/items[1]/item[1]",
+        ((SelectorLocation) units.get(1).location()).selector());
+    assertEquals(
+        "/html[1]/body[1]/root[1]/items[1]/item[2]",
+        ((SelectorLocation) units.get(2).location()).selector());
   }
 
   @Test

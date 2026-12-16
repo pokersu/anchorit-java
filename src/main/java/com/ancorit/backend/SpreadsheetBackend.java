@@ -1,9 +1,9 @@
 package com.ancorit.backend;
 
 import com.ancorit.core.CellLocation;
+import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -19,30 +19,32 @@ import java.util.List;
  */
 public final class SpreadsheetBackend {
 
-  private static final ObjectMapper MAPPER = new ObjectMapper();
-
   private SpreadsheetBackend() {}
 
   private record Cell(String sheet, int row, int col, int endRow, int endCol, String text) {}
 
   public static List<TextUnit> fromCells(String json) throws IOException {
-    JsonNode root = MAPPER.readTree(json);
+    JsonNode root = BackendJson.readRoot(json);
     List<Cell> cells = new ArrayList<>();
-    for (JsonNode item : root) {
-      String text = item.path("text").asText();
-      if (text == null || text.isBlank()) {
-        continue;
+    if (root != null && root.isArray()) {
+      for (JsonNode item : root) {
+        String text = BackendJson.str(item, "text", "");
+        if (text.isEmpty()) {
+          continue;
+        }
+        String sheet = BackendJson.str(item, "sheet", "Sheet1");
+        int row = BackendJson.asI32(BackendJson.i64Or(item, "row", 0L));
+        int col = BackendJson.asI32(BackendJson.i64Or(item, "col", 0L));
+        Long endRowValue = BackendJson.i64Field(item, "endRow");
+        int endRow = endRowValue != null ? BackendJson.asI32(endRowValue) : row + 1;
+        Long endColValue = BackendJson.i64Field(item, "endCol");
+        int endCol = endColValue != null ? BackendJson.asI32(endColValue) : col + 1;
+        cells.add(new Cell(sheet, row, col, endRow, endCol, text));
       }
-      String sheet = item.path("sheet").asText("Sheet1");
-      int row = item.path("row").asInt();
-      int col = item.path("col").asInt();
-      int endRow = item.has("endRow") ? item.path("endRow").asInt() : row + 1;
-      int endCol = item.has("endCol") ? item.path("endCol").asInt() : col + 1;
-      cells.add(new Cell(sheet, row, col, endRow, endCol, text));
     }
 
     cells.sort(
-        Comparator.comparing(Cell::sheet)
+        Comparator.comparing(Cell::sheet, TextNormalizer::rustStringCompare)
             .thenComparingInt(Cell::row)
             .thenComparingInt(Cell::col));
 

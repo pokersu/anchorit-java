@@ -71,6 +71,21 @@ public final class SeqSmith {
     return out;
   }
 
+  /** Mirrors Rust {@code encode_chars}: encode Unicode code points over {@code alphabet}. */
+  public static byte[] encodeChars(int[] chars, String alphabet) {
+    byte[] out = new byte[chars.length];
+    for (int i = 0; i < chars.length; i++) {
+      int cp = chars[i];
+      int idx = cp <= 0xFFFF ? alphabet.indexOf((char) cp) : -1;
+      if (idx < 0) {
+        throw new IllegalArgumentException(
+            "code point U+" + Integer.toHexString(cp) + " not in alphabet");
+      }
+      out[i] = (byte) idx;
+    }
+    return out;
+  }
+
   public static String decode(byte[] seq, String alphabet) {
     StringBuilder sb = new StringBuilder(seq.length);
     for (byte b : seq) {

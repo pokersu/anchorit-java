@@ -45,7 +45,7 @@ class MarkdownSegmentsTest {
     assertEquals(0, segs.get(0).page());
     assertEquals("Page two text.", segs.get(1).text());
     assertEquals(1, segs.get(1).page());
-    assertEquals(new MarkdownSegment("Page one text.", 0, 30, 44), segs.get(0));
+    assertEquals(new MarkdownSegment("Page one text.", 0, 34, 48), segs.get(0));
   }
 
   @Test
