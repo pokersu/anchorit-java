@@ -44,7 +44,7 @@ class PureJavaFacadeTest {
     assertFalse(new Span(2, 5).isEmpty());
     assertTrue(new Span(5, 5).isEmpty());
     assertTrue(new Span(6, 5).isEmpty());
-    assertTrue(new NormalizedText(new int[0], new int[] {0}, "abc").isEmpty());
+    assertTrue(new NormalizedText(new int[0], new long[] {0}, "abc").isEmpty());
     assertArrayEquals(
         new byte[] {0, 1, 2},
         SeqSmith.encodeChars(
@@ -57,7 +57,6 @@ class PureJavaFacadeTest {
         Seq.fromChars("the quick brown fox".chars().toArray());
     Seq other =
         Seq.fromChars("a quick brown fox".chars().toArray());
-    assertTrue(ascii.isAscii());
     assertEquals(16, Seq.localAlign(ascii, other, false, -2, -2).score());
     assertEquals(15, Seq.localGlobalAlign(ascii, other, -2, -2).score());
     assertEquals(
@@ -67,7 +66,6 @@ class PureJavaFacadeTest {
     // Non-ASCII switches to the Unicode code-point path with rule scoring.
     int[] cps = "你好世界".codePoints().toArray();
     Seq uni = Seq.fromCps(cps);
-    assertFalse(uni.isAscii());
     Alignment u = Seq.localAlign(uni, Seq.fromChars(cps), false, -2, -2);
     assertEquals(4, u.score());
 
@@ -125,4 +123,29 @@ class PureJavaFacadeTest {
       NativeAncorit.setUseNative(original);
     }
   }
+  @Test
+  void nativeFallbackMatchesRustWireEncodingAndCStringTruncation() throws Exception {
+    String units =
+        "[{\"text\":\"hello\",\"kind\":\"offset\",\"offset_start\":0,\"offset_end\":5,\"source_index\":0}]";
+    boolean original = NativeAncorit.isUsingNative();
+    try {
+      NativeAncorit.setUseNative(false);
+      assertEquals(
+          "\"<span data-location=\\\"offset:0,5\\\">hello</span>\\u0001\\u001f\"",
+          NativeAncorit.annotate("hello\u0001\u001f", units));
+      assertEquals(
+          NativeAncorit.annotate("hello", units),
+          NativeAncorit.annotate("hello\u0000world", units));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> NativeAncorit.locate("[] trailing", "x", "", false));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> NativeAncorit.locate("[]", "x", "", false));
+      assertEquals("[]", Locator.locate("[]", "x", "", false));
+    } finally {
+      NativeAncorit.setUseNative(original);
+    }
+  }
+
 }

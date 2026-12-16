@@ -1,19 +1,20 @@
 package com.ancorit.core;
 
-/** A half-open {@code [start, end)} interval over character/byte offsets. */
-public record Span(int start, int end) {
+/** A half-open {@code [start, end)} UTF-8 byte range. */
+public record Span(long start, long end) implements Comparable<Span> {
 
-  public int length() {
+  public long len() {
     return end - start;
-  }
-
-  /** Alias matching Rust {@code Span::len}. */
-  public int len() {
-    return length();
   }
 
   /** Mirrors Rust {@code Span::is_empty}: {@code end <= start}. */
   public boolean isEmpty() {
     return end <= start;
+  }
+
+  @Override
+  public int compareTo(Span other) {
+    int c = Long.compare(start, other.start);
+    return c != 0 ? c : Long.compare(end, other.end);
   }
 }

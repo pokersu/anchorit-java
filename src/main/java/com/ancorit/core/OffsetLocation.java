@@ -1,12 +1,12 @@
 package com.ancorit.core;
 
 /**
- * A character-offset range in a plain-text source.
+ * A UTF-8 byte-offset range in a plain-text source.
  *
- * @param start inclusive start offset
- * @param end   exclusive end offset
+ * @param start inclusive start byte offset
+ * @param end   exclusive end byte offset
  */
-public record OffsetLocation(int start, int end) implements Location {
+public record OffsetLocation(long start, long end) implements Location {
   @Override
   public String kind() {
     return "offset";

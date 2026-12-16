@@ -1,7 +1,6 @@
 package com.ancorit.backend;
 
 import com.ancorit.core.SelectorLocation;
-import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -73,7 +72,7 @@ public final class TreeBackend {
           }
           return;
         }
-        String text = TextNormalizer.rustTrim(nodeText(el));
+        String text = RustCompat.trim(nodeText(el));
         if (!text.isEmpty()) {
           units.add(new TextUnit(text, new SelectorLocation(xpath(el)), order[0]++));
         }
@@ -86,7 +85,7 @@ public final class TreeBackend {
     }
 
     if (node instanceof Element el && BLOCK_TAGS.contains(el.normalName())) {
-      String text = TextNormalizer.rustTrim(nodeText(el));
+      String text = RustCompat.trim(nodeText(el));
       if (!text.isEmpty()) {
         units.add(new TextUnit(text, new SelectorLocation(cssPath(el)), order[0]++));
       }

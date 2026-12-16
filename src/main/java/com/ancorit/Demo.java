@@ -4,6 +4,7 @@ import com.ancorit.backend.TimeSeriesBackend;
 import com.ancorit.core.AlignedSpan;
 import com.ancorit.core.Location;
 import com.ancorit.core.TextUnit;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -39,10 +40,16 @@ public final class Demo {
 
     List<AlignedSpan> spans = Ancorit.align(derived, units);
     System.out.println("=== aligned spans ===");
+    byte[] derivedBytes = derived.getBytes(StandardCharsets.UTF_8);
     for (AlignedSpan s : spans) {
+      String slice =
+          new String(
+              derivedBytes,
+              (int) s.start(),
+              (int) (s.end() - s.start()),
+              StandardCharsets.UTF_8);
       System.out.printf(
-          "  [%s] %s -> %s%n",
-          s.location(), derived.substring(s.start(), s.end()), s.unit().text());
+          "  [%s] %s -> %s%n", s.unit().location(), slice, s.unit().text());
     }
     System.out.println();
 

@@ -33,7 +33,7 @@ class SeqSmithTest {
 
   @Test
   void scoreMatrixAmbiguous() {
-    int[][] m = SeqSmith.makeScoreMatrix("abn", 2, -1, "n", 0);
+    int[][] m = SeqSmith.makeScoreMatrixWithAmbiguous("abn", 2, -1, "n", 0);
     // row/col for 'n' is index 2 -> all 0
     assertEquals(0, m[2][0]);
     assertEquals(0, m[0][2]);

@@ -20,7 +20,7 @@ class TextNormalizerTest {
     NormalizedText n = TextNormalizer.strict("a, b");
     assertEquals("a b", n.text());
     // 'a'->0, ',' -> space at 1, ' ' collapsed, 'b'->3, sentinel=4
-    assertArrayEquals(new int[] {0, 1, 3, 4}, n.sourceMap());
+    assertArrayEquals(new long[] {0, 1, 3, 4}, n.sourceMap());
   }
 
   @Test

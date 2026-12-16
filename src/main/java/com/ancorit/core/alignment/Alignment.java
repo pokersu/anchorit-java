@@ -43,22 +43,4 @@ public record Alignment(int score, AlignmentStats stats, List<Fragment> fragment
     return last.type() == FragmentType.BGap ? last.bStart() : last.bStart() + last.len();
   }
 
-  /** Merge adjacent same-type fragments into longer runs. */
-  public static List<Fragment> merge(List<Fragment> raw) {
-    List<Fragment> merged = new ArrayList<>();
-    for (Fragment f : raw) {
-      if (merged.isEmpty()) {
-        merged.add(f);
-        continue;
-      }
-      int last = merged.size() - 1;
-      Fragment prev = merged.get(last);
-      if (prev.type() == f.type()) {
-        merged.set(last, new Fragment(prev.type(), prev.aStart(), prev.bStart(), prev.len() + 1));
-      } else {
-        merged.add(f);
-      }
-    }
-    return merged;
-  }
 }

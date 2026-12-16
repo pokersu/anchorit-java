@@ -1,6 +1,5 @@
 package com.ancorit;
 
-import com.ancorit.core.AlignOptions;
 import com.ancorit.core.AlignedSpan;
 import com.ancorit.core.AlignmentEngine;
 import com.ancorit.core.Annotator;
@@ -20,17 +19,18 @@ public final class Ancorit {
 
   /** Align source units onto the derived text and inject {@code data-location} spans. */
   public static String annotate(String derivedText, List<TextUnit> units) {
-    return annotate(derivedText, units, AlignOptions.defaults());
+    return annotate(derivedText, units, 0.5, 0.9);
   }
 
-  public static String annotate(String derivedText, List<TextUnit> units, AlignOptions options) {
-    List<AlignedSpan> spans = AlignmentEngine.align(derivedText, units, options);
+  public static String annotate(
+      String derivedText, List<TextUnit> units, double uniquenessThreshold, double minOverlap) {
+    List<AlignedSpan> spans = AlignmentEngine.align(derivedText, units, uniquenessThreshold, minOverlap);
     return Annotator.annotate(derivedText, spans);
   }
 
   /** Align only, returning the spans (without injecting them). */
   public static List<AlignedSpan> align(String derivedText, List<TextUnit> units) {
-    return AlignmentEngine.align(derivedText, units, AlignOptions.defaults());
+    return AlignmentEngine.align(derivedText, units, 0.5, 0.9);
   }
 
   /** Resolve a quote to the source locations it covers (align + annotate + resolve). */

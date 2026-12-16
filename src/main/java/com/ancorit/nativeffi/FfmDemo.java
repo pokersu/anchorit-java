@@ -1,5 +1,10 @@
 package com.ancorit.nativeffi;
 
+import com.ancorit.Ancorit;
+import com.ancorit.backend.VisualBackend;
+import com.ancorit.core.TextUnit;
+import java.util.List;
+
 /**
  * End-to-end test: call the Rust core (via FFM) with STT time-series data and
  * print the anchored Markdown.
@@ -24,14 +29,20 @@ public final class FfmDemo {
     System.out.println("=== Rust core via FFM ===");
     System.out.println(anchored);
 
-    // VisionBackend (Java-side OCR adapter) -> Rust core
+    // VisualBackend (Java-side OCR adapter) -> pure-Java alignment core
     String ocrJson =
         """
         [
           {"text": "observations of a nebula", "page": 0, "rect": [52, 120, 68, 880]},
           {"text": "edwin hubble", "page": 0, "rect": [80, 340, 92, 660]}
         ]""";
-    System.out.println("\n=== VisionBackend (OCR bbox) ===");
-    System.out.println(VisionBackend.annotate("# Observations of a Nebula\n\n*Edwin Hubble*, 1929", ocrJson));
+    System.out.println("\n=== VisualBackend (OCR bbox) ===");
+    try {
+      List<TextUnit> units = VisualBackend.fromRects(ocrJson);
+      System.out.println(
+          Ancorit.annotate("# Observations of a Nebula\n\n*Edwin Hubble*, 1929", units));
+    } catch (java.io.IOException e) {
+      throw new RuntimeException(e);
+    }
   }
 }

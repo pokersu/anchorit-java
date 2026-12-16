@@ -10,8 +10,6 @@ public record AlignmentStats(
     int numAGaps,
     int numBGaps) {
 
-  public static final AlignmentStats ZERO = new AlignmentStats(0, 0, 0, 0, 0);
-
   /** Total aligned length (seq-smith's {@code len} getter). */
   public int len() {
     return numExactMatches + numPositiveMismatches + numNegativeMismatches + numAGaps + numBGaps;

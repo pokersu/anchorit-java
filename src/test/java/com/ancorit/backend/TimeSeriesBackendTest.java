@@ -38,7 +38,7 @@ class TimeSeriesBackendTest {
           ]}
         ]}
         """;
-    List<TextUnit> units = TimeSeriesBackend.fromWhisper(json, TimeSeriesBackend.Level.WORD);
+    List<TextUnit> units = TimeSeriesBackend.fromWhisperLevel(json, true);
     assertEquals(2, units.size());
     assertEquals("hello", units.get(0).text());
     assertEquals(new TimeLocation(0, 600), units.get(0).location());

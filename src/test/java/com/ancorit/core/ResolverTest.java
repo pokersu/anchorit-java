@@ -16,11 +16,11 @@ class ResolverTest {
   private static final String MD = "# Observations of a Nebula\n\n*Edwin Hubble*, 1929";
 
   private static Anchor a1() {
-    return new Anchor("Observations of a Nebula", 0, new BBoxLocation(52, 120, 68, 880));
+    return new Anchor("Observations of a Nebula", 0, List.of(new BBoxLocation(52, 120, 68, 880)));
   }
 
   private static Anchor a2() {
-    return new Anchor("Edwin Hubble", 0, new BBoxLocation(80, 340, 92, 660));
+    return new Anchor("Edwin Hubble", 0, List.of(new BBoxLocation(80, 340, 92, 660)));
   }
 
   @Test
@@ -36,8 +36,8 @@ class ResolverTest {
   @Test
   void nestedSpansDeduplicatedByNewCoverage() {
     // "world" is fully covered by "hello world" -> rejected by the 90% new-coverage gate
-    Anchor full = new Anchor("hello world", 0, new BBoxLocation(10, 10, 20, 200));
-    Anchor sub = new Anchor("world", 0, new BBoxLocation(15, 60, 25, 100));
+    Anchor full = new Anchor("hello world", 0, List.of(new BBoxLocation(10, 10, 20, 200)));
+    Anchor sub = new Anchor("world", 0, List.of(new BBoxLocation(15, 60, 25, 100)));
     Map<Anchor, Span> aln = AlignmentEngine.alignAnchors("Hello world", List.of(full, sub), 0.5, 0.9);
     assertEquals(1, aln.size());
     assertEquals(new Span(0, 11), aln.get(full));
@@ -99,6 +99,6 @@ class ResolverTest {
 
   @Test
   void cjkQuoteGrounded() {
-    assertTrue(Resolver.isQuoteGrounded("敏捷的棕色狐狸跳过了懒狗", "棕色狐狸跳过", 3, 0.3));
+    assertTrue(Resolver.isQuoteGroundedWith("敏捷的棕色狐狸跳过了懒狗", "棕色狐狸跳过", 3, 0.3));
   }
 }

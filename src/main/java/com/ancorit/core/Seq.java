@@ -18,7 +18,8 @@ public final class Seq {
 
   private static final int MASK_BYTE = TextNormalizer.ALIGN_ALPHABET_STRICT.length();
   private static final int SPACE_BYTE = TextNormalizer.ALIGN_ALPHABET_STRICT.indexOf(' ');
-  private static final int MASK_CP = Integer.MAX_VALUE;
+  // Same bit pattern as Rust u32::MAX; valid code points are 0..0x10FFFF.
+  private static final int MASK_CP = -1;
 
   private static final int[][] MASK_MATRIX = makeMaskMatrix();
 
@@ -46,7 +47,7 @@ public final class Seq {
   /** Build from normalized chars (all ASCII -> alphabet bytes, else code points). */
   public static Seq fromChars(int[] chars) {
     for (int c : chars) {
-      if (c >= 0x80) {
+      if (c < 0 || c >= 0x80) {
         return new Seq(false, null, Arrays.copyOf(chars, chars.length));
       }
     }
@@ -56,7 +57,7 @@ public final class Seq {
   /** Build from normalized code points (all ASCII -> alphabet bytes, else kept as-is). */
   public static Seq fromCps(int[] cps) {
     for (int c : cps) {
-      if (c >= 0x80) {
+      if (c < 0 || c >= 0x80) {
         return new Seq(false, null, Arrays.copyOf(cps, cps.length));
       }
     }
@@ -81,9 +82,30 @@ public final class Seq {
     return len() == 0;
   }
 
-  /** True when this sequence took the ASCII byte path. */
-  public boolean isAscii() {
-    return ascii;
+  @Override
+  public boolean equals(Object o) {
+    if (this == o) {
+      return true;
+    }
+    if (!(o instanceof Seq other)) {
+      return false;
+    }
+    if (ascii != other.ascii) {
+      return false;
+    }
+    return ascii ? Arrays.equals(bytes, other.bytes) : Arrays.equals(cps, other.cps);
+  }
+
+  @Override
+  public int hashCode() {
+    return 31 * Boolean.hashCode(ascii) + (ascii ? Arrays.hashCode(bytes) : Arrays.hashCode(cps));
+  }
+
+  /** Mirrors Rust {@code #[derive(Clone)]}. */
+  public Seq clone() {
+    return ascii
+        ? new Seq(true, Arrays.copyOf(bytes, bytes.length), null)
+        : new Seq(false, null, Arrays.copyOf(cps, cps.length));
   }
 
   public Seq slice(int start, int end) {

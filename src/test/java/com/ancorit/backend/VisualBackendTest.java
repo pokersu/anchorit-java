@@ -29,7 +29,7 @@ class VisualBackendTest {
         [{"text": "hi", "page": 0, "rect": [0.2, 0.1, 0.4, 0.3]}]
         """;
     // rect = [left, top, right, bottom] in 0-1; scale to 0-1000
-    List<TextUnit> units = VisualBackend.fromRects(json, "ltrb", 1000.0);
+    List<TextUnit> units = VisualBackend.fromRectsWith(json, "ltrb", 1000.0);
     assertEquals(new BBoxLocation(100, 200, 300, 400), units.get(0).location());
   }
 

@@ -12,7 +12,7 @@ class TextNormalizerEdgeTest {
   void emptyString() {
     assertEquals("", TextNormalizer.strict("").text());
     assertEquals("", TextNormalizer.loose("").text());
-    assertEquals(0, TextNormalizer.strict("").length());
+    assertEquals(0, TextNormalizer.strict("").len());
   }
 
   @Test
@@ -74,16 +74,16 @@ class TextNormalizerEdgeTest {
     NormalizedText n = TextNormalizer.strict("aö b");
     assertEquals("ao b", n.text());
     // each byte maps to a real source offset
-    for (int i = 0; i < n.length(); i++) {
-      int src = n.sourceStart(i);
-      assertTrue(src >= 0 && src < "aö b".length());
+    for (int i = 0; i < n.len(); i++) {
+      long src = n.sourceStart(i);
+      assertTrue(src >= 0 && src < "aö b".getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     }
   }
 
   @Test
   void sourceMapSentinelIsSourceLength() {
     NormalizedText n = TextNormalizer.strict("hello world");
-    assertEquals("hello world".length(), n.sourceEnd(n.length()));
+    assertEquals("hello world".getBytes(java.nio.charset.StandardCharsets.UTF_8).length, n.sourceEnd(n.len()));
   }
 
   @Test

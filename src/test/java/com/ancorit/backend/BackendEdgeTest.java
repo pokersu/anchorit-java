@@ -18,7 +18,7 @@ class BackendEdgeTest {
 
   @Test
   void audioWordLevelEmpty() throws Exception {
-    assertTrue(TimeSeriesBackend.fromWhisper("{\"segments\":[{\"words\":[]}]}", TimeSeriesBackend.Level.WORD).isEmpty());
+    assertTrue(TimeSeriesBackend.fromWhisperLevel("{\"segments\":[{\"words\":[]}]}", true).isEmpty());
   }
 
   @Test

@@ -3,7 +3,6 @@ package com.ancorit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.ancorit.core.AlignOptions;
 import com.ancorit.core.AlignedSpan;
 import com.ancorit.core.AlignmentEngine;
 import com.ancorit.core.Annotator;
@@ -26,10 +25,10 @@ class AncoritEndToEndTest {
     // LLM-normalized text (added punctuation, preserved the two sentences).
     String derived = "Welcome to the meeting. Today we discuss the roadmap.";
 
-    List<AlignedSpan> spans = AlignmentEngine.align(derived, units, AlignOptions.defaults());
+    List<AlignedSpan> spans = AlignmentEngine.align(derived, units, 0.5, 0.9);
     assertEquals(2, spans.size());
-    assertEquals(new TimeLocation(0, 2500), spans.get(0).location());
-    assertEquals(new TimeLocation(2500, 5000), spans.get(1).location());
+    assertEquals(new TimeLocation(0, 2500), spans.get(0).unit().location());
+    assertEquals(new TimeLocation(2500, 5000), spans.get(1).unit().location());
 
     String annotated = Annotator.annotate(derived, spans);
     assertTrue(annotated.contains("data-location=\"time:0,2500\""));

@@ -51,9 +51,31 @@ public final class Locations {
       case "selector" -> new SelectorLocation(value);
       case "offset" -> {
         String[] p = value.split(",", -1);
-        yield new OffsetLocation(Integer.parseInt(p[0]), Integer.parseInt(p[1]));
+        yield new OffsetLocation(parseUsize(p[0]), parseUsize(p[1]));
       }
       default -> throw new IllegalArgumentException("unknown location kind: " + kind);
     };
+  }
+
+  /** Mirrors Rust {@code str::parse::<usize>()} for non-negative offsets. */
+  private static long parseUsize(String s) {
+    if (s == null || s.isEmpty() || s.charAt(0) == '-') {
+      throw new IllegalArgumentException("invalid usize: " + s);
+    }
+    int start = s.charAt(0) == '+' ? 1 : 0;
+    if (start >= s.length()) {
+      throw new IllegalArgumentException("invalid usize: " + s);
+    }
+    for (int i = start; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c < '0' || c > '9') {
+        throw new IllegalArgumentException("invalid usize: " + s);
+      }
+    }
+    try {
+      return Long.parseLong(s);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("invalid usize: " + s, e);
+    }
   }
 }

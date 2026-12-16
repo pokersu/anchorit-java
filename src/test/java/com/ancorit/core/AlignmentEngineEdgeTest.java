@@ -13,14 +13,14 @@ class AlignmentEngineEdgeTest {
   @Test
   void emptyUnitsReturnsEmpty() {
     List<AlignedSpan> spans =
-        AlignmentEngine.align("hello world", List.of(), AlignOptions.defaults());
+        AlignmentEngine.align("hello world", List.of(), 0.5, 0.9);
     assertTrue(spans.isEmpty());
   }
 
   @Test
   void emptyMarkdownReturnsEmpty() {
     List<TextUnit> units = List.of(new TextUnit("hello", new TimeLocation(0, 1000), 0));
-    List<AlignedSpan> spans = AlignmentEngine.align("", units, AlignOptions.defaults());
+    List<AlignedSpan> spans = AlignmentEngine.align("", units, 0.5, 0.9);
     assertTrue(spans.isEmpty());
   }
 
@@ -28,14 +28,14 @@ class AlignmentEngineEdgeTest {
   void unrelatedTextReturnsEmpty() {
     List<TextUnit> units = List.of(new TextUnit("completely unrelated text", new TimeLocation(0, 1000), 0));
     List<AlignedSpan> spans =
-        AlignmentEngine.align("the quick brown fox", units, AlignOptions.defaults());
+        AlignmentEngine.align("the quick brown fox", units, 0.5, 0.9);
     assertTrue(spans.isEmpty());
   }
 
   @Test
   void singleUnitAligns() {
     List<TextUnit> units = List.of(new TextUnit("hello world", new TimeLocation(0, 1000), 0));
-    List<AlignedSpan> spans = AlignmentEngine.align("Hello world!", units, AlignOptions.defaults());
+    List<AlignedSpan> spans = AlignmentEngine.align("Hello world!", units, 0.5, 0.9);
     assertEquals(1, spans.size());
     assertEquals(0, spans.get(0).start());
     assertTrue(spans.get(0).end() > 0);
@@ -43,7 +43,7 @@ class AlignmentEngineEdgeTest {
 
   @Test
   void duplicateAnchorsAreDeduplicated() {
-    Anchor a = new Anchor("hello world", 0, new BBoxLocation(1, 1, 2, 2));
+    Anchor a = new Anchor("hello world", 0, List.of(new BBoxLocation(1, 1, 2, 2)));
     Map<Anchor, Span> aln = AlignmentEngine.alignAnchors("Hello world", List.of(a, a), 0.5, 0.9);
     // set-like deduplication collapses identical anchors
     assertEquals(1, aln.size());
@@ -57,7 +57,7 @@ class AlignmentEngineEdgeTest {
             new TextUnit("hello", new TimeLocation(1000, 2000), 1));
     // "world" (order 0) comes after "hello" (order 1) in the text -> order violation
     List<AlignedSpan> spans =
-        AlignmentEngine.align("hello world", units, AlignOptions.defaults());
+        AlignmentEngine.align("hello world", units, 0.5, 0.9);
     // at most one of the two can be assigned consistently
     assertTrue(spans.size() <= 1);
   }

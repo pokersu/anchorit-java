@@ -1,7 +1,6 @@
 package com.ancorit.backend;
 
 import com.ancorit.core.CellLocation;
-import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
@@ -44,7 +43,7 @@ public final class SpreadsheetBackend {
     }
 
     cells.sort(
-        Comparator.comparing(Cell::sheet, TextNormalizer::rustStringCompare)
+        Comparator.comparing(Cell::sheet, RustCompat::stringCompare)
             .thenComparingInt(Cell::row)
             .thenComparingInt(Cell::col));
 

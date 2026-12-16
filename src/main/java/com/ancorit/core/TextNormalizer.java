@@ -43,7 +43,7 @@ public final class TextNormalizer {
   }
 
   /** True for Unicode general-category M* (combining marks); mirrors Rust is_mark. */
-  public static boolean isCombiningMark(int cp) {
+  static boolean isCombiningMark(int cp) {
     int type = Character.getType(cp);
     return type == Character.NON_SPACING_MARK
         || type == Character.COMBINING_SPACING_MARK
@@ -55,7 +55,7 @@ public final class TextNormalizer {
    * general category N* (Nd / Nl / No). Java's {@link Character#isLetterOrDigit}
    * only covers L* + Nd and differs on Nl / No / Other_Alphabetic.
    */
-  public static boolean isRustAlphanumeric(int cp) {
+  static boolean isRustAlphanumeric(int cp) {
     if (Character.isAlphabetic(cp)) {
       return true;
     }
@@ -69,7 +69,7 @@ public final class TextNormalizer {
    * Mirrors Rust {@code char::is_whitespace} (Unicode White_Space property),
    * matching {@code str::trim} / {@code trim_start} / {@code trim_end}.
    */
-  public static boolean isRustWhitespace(int cp) {
+  static boolean isRustWhitespace(int cp) {
     return (cp >= 0x09 && cp <= 0x0D)
         || cp == 0x20
         || cp == 0x85
@@ -84,19 +84,19 @@ public final class TextNormalizer {
   }
 
   /** Mirrors Rust {@code str::trim}. */
-  public static String rustTrim(String s) {
+  static String rustTrim(String s) {
     int start = rustTrimStartIndex(s);
     int end = rustTrimEndIndex(s, start);
     return s.substring(start, end);
   }
 
   /** Mirrors Rust {@code str::trim_start}. */
-  public static String rustTrimStart(String s) {
+  static String rustTrimStart(String s) {
     return s.substring(rustTrimStartIndex(s));
   }
 
   /** Mirrors Rust {@code s.trim().is_empty()}: true when every code point is Rust whitespace. */
-  public static boolean isRustBlank(String s) {
+  static boolean isRustBlank(String s) {
     for (int i = 0; i < s.length(); ) {
       int cp = s.codePointAt(i);
       if (!isRustWhitespace(cp)) {
@@ -108,7 +108,7 @@ public final class TextNormalizer {
   }
 
   /** Mirrors Rust {@code f64::round} (ties away from zero). */
-  public static double rustRound(double x) {
+  static double rustRound(double x) {
     if (Double.isNaN(x) || Double.isInfinite(x) || x == 0.0) {
       return x;
     }
@@ -121,7 +121,7 @@ public final class TextNormalizer {
   }
 
   /** Mirrors Rust {@code x.round() as i64} (saturating cast). */
-  public static long rustRoundToLong(double x) {
+  static long rustRoundToLong(double x) {
     if (Double.isNaN(x)) {
       return 0L;
     }
@@ -136,7 +136,7 @@ public final class TextNormalizer {
   }
 
   /** Mirrors Rust {@code x.round() as i32} (saturating cast). */
-  public static int rustRoundToInt(double x) {
+  static int rustRoundToInt(double x) {
     if (Double.isNaN(x)) {
       return 0;
     }
@@ -154,7 +154,7 @@ public final class TextNormalizer {
    * Mirrors Rust {@code str::parse::<i64>()}: optional sign, ASCII digits,
    * no surrounding space, overflow fails; returns {@code fallback} on failure.
    */
-  public static long parseRustLong(String s, long fallback) {
+  static long parseRustLong(String s, long fallback) {
     if (s == null || s.isEmpty()) {
       return fallback;
     }
@@ -185,7 +185,7 @@ public final class TextNormalizer {
    * for byte-index bounds checks, where any such value is out of range).
    * Returns {@code null} when parsing fails.
    */
-  public static Long parseRustUsize(String s) {
+  static Long parseRustUsize(String s) {
     if (s == null || s.isEmpty()) {
       return null;
     }
@@ -209,7 +209,7 @@ public final class TextNormalizer {
   }
 
   /** Mirrors Rust {@code str::lines()} ({@code \n} / {@code \r\n}; trailing newline adds no line). */
-  public static List<String> rustLines(String s) {
+  static List<String> rustLines(String s) {
     List<String> lines = new ArrayList<>();
     int n = s.length();
     int start = 0;
@@ -230,7 +230,7 @@ public final class TextNormalizer {
   }
 
   /** Mirrors Rust {@code &str} Ord: lexicographic comparison by Unicode code point. */
-  public static int rustStringCompare(String a, String b) {
+  static int rustStringCompare(String a, String b) {
     int i = 0;
     int j = 0;
     while (i < a.length() && j < b.length()) {
@@ -246,7 +246,7 @@ public final class TextNormalizer {
   }
 
   /** UTF-8 encoded length of one code point. */
-  public static int utf8Len(int cp) {
+  static int utf8Len(int cp) {
     if (cp <= 0x7F) {
       return 1;
     }
@@ -329,17 +329,18 @@ public final class TextNormalizer {
    * links (anchorite's {@code strip_spans}).
    */
   public static List<Span> stripSpans(String text) {
+    long[] byteAt = Utf8.byteOffsets(text);
     List<Span> spans = new ArrayList<>();
     Matcher tagMatcher = HTML_TAG.matcher(text);
     while (tagMatcher.find()) {
-      spans.add(new Span(tagMatcher.start(), tagMatcher.end()));
+      spans.add(new Span(byteAt[tagMatcher.start()], byteAt[tagMatcher.end()]));
     }
     Matcher linkMatcher = MD_LINK.matcher(text);
     while (linkMatcher.find()) {
-      spans.add(new Span(linkMatcher.start(), linkMatcher.start(1))); // leading '['
-      spans.add(new Span(linkMatcher.end(1), linkMatcher.end())); // trailing '](url)'
+      spans.add(new Span(byteAt[linkMatcher.start()], byteAt[linkMatcher.start(1)])); // leading '['
+      spans.add(new Span(byteAt[linkMatcher.end(1)], byteAt[linkMatcher.end()])); // trailing '](url)'
     }
-    spans.sort(Comparator.comparingInt(Span::start));
+    spans.sort(Span::compareTo);
     List<Span> merged = new ArrayList<>();
     for (Span s : spans) {
       if (!merged.isEmpty() && merged.get(merged.size() - 1).end() >= s.start()) {
@@ -361,14 +362,19 @@ public final class TextNormalizer {
     int skipIdx = 0;
 
     StringBuilder out = new StringBuilder();
-    List<Integer> map = new ArrayList<>();
+    List<Long> map = new ArrayList<>();
+    long[] byteAt = Utf8.byteOffsets(source);
 
     boolean pendingSpace = false;
     int i = 0;
     int n = source.length();
     while (i < n) {
-      if (skipIdx < skipSpans.size() && i == skipSpans.get(skipIdx).start()) {
-        i = skipSpans.get(skipIdx).end();
+      long bytePos = byteAt[i];
+      if (skipIdx < skipSpans.size() && bytePos == skipSpans.get(skipIdx).start()) {
+        long skipEnd = skipSpans.get(skipIdx).end();
+        while (i < n && byteAt[i] < skipEnd) {
+          i += Character.charCount(source.codePointAt(i));
+        }
         skipIdx++;
         continue;
       }
@@ -383,12 +389,12 @@ public final class TextNormalizer {
         int lower = asciiLower(dcp);
         if (isRustAlphanumeric(lower)) {
           out.appendCodePoint(lower);
-          map.add(i);
+          map.add(bytePos);
           pendingSpace = false;
         } else if (!isCombiningMark(dcp)) {
           if (!pendingSpace && out.length() > 0) {
             out.append(' ');
-            map.add(i);
+            map.add(bytePos);
             pendingSpace = true;
           }
         }
@@ -397,7 +403,7 @@ public final class TextNormalizer {
       i += charCount;
     }
 
-    return new NormalizedText(toCodepoints(out), toMap(map, n), ALIGN_ALPHABET_STRICT);
+    return new NormalizedText(toCodepoints(out), toMap(map, byteAt[n]), ALIGN_ALPHABET_STRICT);
   }
 
   /**
@@ -407,7 +413,7 @@ public final class TextNormalizer {
    */
   public static NormalizedText trim(NormalizedText nt) {
     int[] cps = nt.codepoints();
-    int[] map = nt.sourceMap();
+    long[] map = nt.sourceMap();
 
     int left = 0;
     while (left < cps.length && cps[left] == ' ') {
@@ -420,7 +426,7 @@ public final class TextNormalizer {
 
     int newLen = cps.length - left - right;
     int[] newCps = java.util.Arrays.copyOfRange(cps, left, left + newLen);
-    int[] newMap;
+    long[] newMap;
     if (right == 0) {
       newMap = java.util.Arrays.copyOfRange(map, left, map.length);
     } else {
@@ -438,13 +444,18 @@ public final class TextNormalizer {
     int skipIdx = 0;
 
     StringBuilder out = new StringBuilder();
-    List<Integer> map = new ArrayList<>();
+    List<Long> map = new ArrayList<>();
+    long[] byteAt = Utf8.byteOffsets(source);
 
     int i = 0;
     int n = source.length();
     while (i < n) {
-      if (skipIdx < skipSpans.size() && i == skipSpans.get(skipIdx).start()) {
-        i = skipSpans.get(skipIdx).end();
+      long bytePos = byteAt[i];
+      if (skipIdx < skipSpans.size() && bytePos == skipSpans.get(skipIdx).start()) {
+        long skipEnd = skipSpans.get(skipIdx).end();
+        while (i < n && byteAt[i] < skipEnd) {
+          i += Character.charCount(source.codePointAt(i));
+        }
         skipIdx++;
         continue;
       }
@@ -459,26 +470,26 @@ public final class TextNormalizer {
         int lower = asciiLower(dcp);
         if (isRustAlphanumeric(lower)) {
           out.appendCodePoint(lower);
-          map.add(i);
+          map.add(bytePos);
         }
         k += dcount;
       }
       i += charCount;
     }
 
-    return new NormalizedText(toCodepoints(out), toMap(map, n), ALIGN_ALPHABET_LOOSE);
+    return new NormalizedText(toCodepoints(out), toMap(map, byteAt[n]), ALIGN_ALPHABET_LOOSE);
   }
 
   private static int[] toCodepoints(StringBuilder sb) {
     return sb.toString().codePoints().toArray();
   }
 
-  private static int[] toMap(List<Integer> map, int sourceLength) {
-    int[] sourceMap = new int[map.size() + 1];
+  private static long[] toMap(List<Long> map, long sourceByteLength) {
+    long[] sourceMap = new long[map.size() + 1];
     for (int j = 0; j < map.size(); j++) {
       sourceMap[j] = map.get(j);
     }
-    sourceMap[sourceMap.length - 1] = sourceLength;
+    sourceMap[sourceMap.length - 1] = sourceByteLength;
     return sourceMap;
   }
 }

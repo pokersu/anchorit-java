@@ -95,10 +95,10 @@ public final class SeqSmith {
   }
 
   public static int[][] makeScoreMatrix(String alphabet, int match, int mismatch) {
-    return makeScoreMatrix(alphabet, match, mismatch, "", null);
+    return makeScoreMatrixWithAmbiguous(alphabet, match, mismatch, "", null);
   }
 
-  public static int[][] makeScoreMatrix(
+  public static int[][] makeScoreMatrixWithAmbiguous(
       String alphabet, int match, int mismatch, String ambiguous, Integer ambiguousMatchScore) {
     int n = alphabet.length();
     int[][] m = new int[n][n];
@@ -151,30 +151,43 @@ public final class SeqSmith {
   }
 
   // ---------------------------------------------------------------------
-  // 1-vs-many batch variants (seq-smith's `*_many`; numThreads is accepted
-  // for signature parity and ignored — the JDK parallel stream pool is used)
+  // 1-vs-many batch variants (Rust `*_many`; sequential, output order preserved)
   // ---------------------------------------------------------------------
 
   public static List<Alignment> localAlignMany(
-      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend, Integer numThreads) {
-    return bs.parallelStream().map(b -> align(a, b, matrix, gapOpen, gapExtend, Mode.LOCAL)).toList();
+      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend) {
+    List<Alignment> out = new ArrayList<>(bs.size());
+    for (byte[] b : bs) {
+      out.add(align(a, b, matrix, gapOpen, gapExtend, Mode.LOCAL));
+    }
+    return out;
   }
 
   public static List<Alignment> globalAlignMany(
-      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend, Integer numThreads) {
-    return bs.parallelStream().map(b -> align(a, b, matrix, gapOpen, gapExtend, Mode.GLOBAL)).toList();
+      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend) {
+    List<Alignment> out = new ArrayList<>(bs.size());
+    for (byte[] b : bs) {
+      out.add(align(a, b, matrix, gapOpen, gapExtend, Mode.GLOBAL));
+    }
+    return out;
   }
 
   public static List<Alignment> localGlobalAlignMany(
-      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend, Integer numThreads) {
-    return bs.parallelStream()
-        .map(b -> align(a, b, matrix, gapOpen, gapExtend, Mode.LOCAL_GLOBAL))
-        .toList();
+      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend) {
+    List<Alignment> out = new ArrayList<>(bs.size());
+    for (byte[] b : bs) {
+      out.add(align(a, b, matrix, gapOpen, gapExtend, Mode.LOCAL_GLOBAL));
+    }
+    return out;
   }
 
   public static List<Alignment> overlapAlignMany(
-      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend, Integer numThreads) {
-    return bs.parallelStream().map(b -> align(a, b, matrix, gapOpen, gapExtend, Mode.OVERLAP)).toList();
+      byte[] a, List<byte[]> bs, int[][] matrix, int gapOpen, int gapExtend) {
+    List<Alignment> out = new ArrayList<>(bs.size());
+    for (byte[] b : bs) {
+      out.add(align(a, b, matrix, gapOpen, gapExtend, Mode.OVERLAP));
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------
@@ -182,14 +195,14 @@ public final class SeqSmith {
   // ---------------------------------------------------------------------
 
   private static void validate(byte[] sa, byte[] sb, int[][] matrix, int gapOpen, int gapExtend) {
+    if (matrix.length == 0 || matrix.length != matrix[0].length) {
+      throw new IllegalArgumentException("Score matrix must be square.");
+    }
     if (sa.length == 0 || sb.length == 0) {
       throw new IllegalArgumentException("Input sequences cannot be empty.");
     }
     if (gapOpen >= 0 || gapExtend >= 0) {
       throw new IllegalArgumentException("Gap penalties must be negative.");
-    }
-    if (matrix.length == 0 || matrix.length != matrix[0].length) {
-      throw new IllegalArgumentException("Score matrix must be square.");
     }
   }
 
@@ -678,11 +691,11 @@ public final class SeqSmith {
 
   public static List<Alignment> topKUngappedLocalAlign(
       byte[] sa, byte[] sb, int[][] matrix, int k, boolean filterOverlapA, boolean filterOverlapB) {
-    if (sa.length == 0 || sb.length == 0) {
-      throw new IllegalArgumentException("Input sequences cannot be empty.");
-    }
     if (matrix.length == 0 || matrix.length != matrix[0].length) {
       throw new IllegalArgumentException("Score matrix must be square.");
+    }
+    if (sa.length == 0 || sb.length == 0) {
+      throw new IllegalArgumentException("Input sequences cannot be empty.");
     }
     int saLen = sa.length;
     int sbLen = sb.length;
@@ -703,12 +716,13 @@ public final class SeqSmith {
       List<byte[]> sbs,
       int[][] matrix,
       int k,
-      Integer numThreads,
       boolean filterOverlapA,
       boolean filterOverlapB) {
-    return sbs.parallelStream()
-        .map(b -> topKUngappedLocalAlign(sa, b, matrix, k, filterOverlapA, filterOverlapB))
-        .toList();
+    List<List<Alignment>> out = new ArrayList<>(sbs.size());
+    for (byte[] b : sbs) {
+      out.add(topKUngappedLocalAlign(sa, b, matrix, k, filterOverlapA, filterOverlapB));
+    }
+    return out;
   }
 
   public static List<Alignment> topKUngappedLocalAlignKmer(
@@ -722,7 +736,7 @@ public final class SeqSmith {
       int minKmerHitsPerSpan,
       boolean filterOverlapA,
       boolean filterOverlapB) {
-    if (kmerSize == 0 || kmerSize > 8) {
+    if (kmerSize < 1 || kmerSize > 8) {
       throw new IllegalArgumentException("kmer_size must be in [1, 8]");
     }
     if (minKmerHitsPerSpan == 0) {
@@ -818,7 +832,8 @@ public final class SeqSmith {
   // Unicode (non-ASCII) rule scoring — 方案 A: identical = +1, distinct = -1
   // ---------------------------------------------------------------------
 
-  private static final int MASK_CP = Integer.MAX_VALUE;
+  // Same bit pattern as Rust u32::MAX; valid code points are 0..0x10FFFF.
+  private static final int MASK_CP = -1;
 
   private static int unicodeMatch(int a, int b) {
     return a == b ? 1 : -1;
@@ -979,21 +994,8 @@ public final class SeqSmith {
     return alignInt(a, b, SeqSmith::unicodeMatch, gapOpen, gapExtend, Mode.LOCAL_GLOBAL);
   }
 
-  public static Alignment overlapAlignUnicode(int[] a, int[] b, int gapOpen, int gapExtend) {
-    return alignInt(a, b, SeqSmith::unicodeMatch, gapOpen, gapExtend, Mode.OVERLAP);
-  }
-
   public static Alignment localAlignUnicodeMasked(int[] a, int[] b, int gapOpen, int gapExtend) {
     return alignInt(a, b, SeqSmith::unicodeMaskedMatch, gapOpen, gapExtend, Mode.LOCAL);
-  }
-
-  public static List<Alignment> localGlobalAlignManyUnicode(
-      int[] a, List<int[]> bs, int gapOpen, int gapExtend) {
-    List<Alignment> out = new ArrayList<>();
-    for (int[] b : bs) {
-      out.add(localGlobalAlignUnicode(a, b, gapOpen, gapExtend));
-    }
-    return out;
   }
 
   private static void processDiagonalInt(
@@ -1111,12 +1113,4 @@ public final class SeqSmith {
     return selectTopKInt(sa, sb, SeqSmith::unicodeMatch, candidates, k, filterOverlapA, filterOverlapB);
   }
 
-  public static List<List<Alignment>> topKUngappedLocalAlignManyUnicode(
-      int[] sa, List<int[]> sbs, int k, boolean filterOverlapA, boolean filterOverlapB) {
-    List<List<Alignment>> out = new ArrayList<>();
-    for (int[] b : sbs) {
-      out.add(topKUngappedLocalAlignUnicode(sa, b, k, filterOverlapA, filterOverlapB));
-    }
-    return out;
-  }
 }

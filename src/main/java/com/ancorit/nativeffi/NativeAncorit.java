@@ -3,7 +3,6 @@ package com.ancorit.nativeffi;
 import com.ancorit.Ancorit;
 import com.ancorit.core.Locator;
 import com.ancorit.core.TextUnit;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -27,14 +26,14 @@ import java.util.List;
  */
 public final class NativeAncorit {
 
-  /** Overridable with {@code -Dancorit.native.lib=...}; defaults to the Java project dir. */
+  /** Overridable with {@code -Dancorit.native.lib=...}; defaults to the working directory. */
   private static final String DEFAULT_LIB_PATH =
-      "/Users/pokersu/Projects/ancorit/anchorit-java/libanchorit_rs.dylib";
+      java.nio.file.Path.of(System.getProperty("user.dir"), "libanchorit_rs.dylib")
+          .toAbsolutePath()
+          .toString();
 
-  /** Rust 返回结果字符串的最大缓冲（批量 locateMany 结果会超过 1MB）。 */
-  private static final long MAX_RESULT_BYTES = 64L * 1024 * 1024;
-
-  private static final ObjectMapper MAPPER = new ObjectMapper();
+  /** Result C string is NUL-terminated; reinterpret as an effectively unbounded segment. */
+  private static final long MAX_RESULT_BYTES = Long.MAX_VALUE;
 
   /** When true every call uses the pure-Java path even if the dylib is loaded. */
   private static volatile boolean forceJava = false;
@@ -156,31 +155,6 @@ public final class NativeAncorit {
   }
 
   /**
-   * Locate {@code context} against generic units (block-level bbox).
-   *
-   * @param unitsJson units in the same shape as {@link #annotate}:
-   *     {@code [{"text","kind","source_index", ...kind-specific fields}]}
-   * @param context the LLM-extracted verbatim context to locate
-   * @return a JSON array of matches, each {@code {"kind","source_index","score","text", ...location fields}}
-   */
-  public static String locate(String unitsJson, String context) {
-    return locate(unitsJson, context, "");
-  }
-
-  /**
-   * Locate {@code context} against generic units, with a {@code value} for
-   * sub-block precision (enabled by default).
-   *
-   * @param unitsJson units in the same shape as {@link #annotate}
-   * @param context the LLM-extracted verbatim context (disambiguation)
-   * @param value   the extracted value to pin-point inside the matched block; empty for block-level
-   * @return a JSON array of matches
-   */
-  public static String locate(String unitsJson, String context, String value) {
-    return locate(unitsJson, context, value, true);
-  }
-
-  /**
    * Locate {@code context} against generic units, with a {@code value} and an
    * explicit switch for sub-block precision estimation.
    *
@@ -265,7 +239,7 @@ public final class NativeAncorit {
    */
   public static String locateMany(String unitsJson, String queriesJson) {
     if (!isUsingNative()) {
-      return Locator.locateMany(unitsJson, queriesJson);
+      return Locator.locateMany(cstr(unitsJson), cstr(queriesJson));
     }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
@@ -291,7 +265,43 @@ public final class NativeAncorit {
   // Pure-Java fallback (same responses as the FFI entry points)
   // ---------------------------------------------------------------------
 
+  /** Rust FFI receives NUL-terminated C strings, so inputs are truncated at the first NUL. */
+  private static String cstr(String s) {
+    int nul = s.indexOf('\0');
+    return nul < 0 ? s : s.substring(0, nul);
+  }
+
+  private static String jsonString(String s) {
+    StringBuilder out = new StringBuilder(s.length() + 2);
+    out.append('"');
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"' -> out.append("\\\"");
+        case '\\' -> out.append("\\\\");
+        case '\b' -> out.append("\\b");
+        case '\f' -> out.append("\\f");
+        case '\n' -> out.append("\\n");
+        case '\r' -> out.append("\\r");
+        case '\t' -> out.append("\\t");
+        default -> {
+          if (c < 0x20) {
+            out.append("\\u00");
+            out.append(Character.forDigit((c >> 4) & 0xF, 16));
+            out.append(Character.forDigit(c & 0xF, 16));
+          } else {
+            out.append(c);
+          }
+        }
+      }
+    }
+    out.append('"');
+    return out.toString();
+  }
+
   private static String javaAnnotate(String markdown, String unitsJson) {
+    markdown = cstr(markdown);
+    unitsJson = cstr(unitsJson);
     List<TextUnit> units;
     try {
       units = Locator.parseUnits(unitsJson);
@@ -299,16 +309,15 @@ public final class NativeAncorit {
       throw new IllegalArgumentException("ancorit_annotate failed (bad units JSON?)", e);
     }
     String annotated = Ancorit.annotate(markdown, units);
-    try {
-      // FFI returns a JSON-encoded string (serde_json::to_string of the Markdown).
-      return MAPPER.writeValueAsString(annotated);
-    } catch (Exception e) {
-      throw new RuntimeException(e);
-    }
+    // FFI returns a JSON-encoded string (serde_json::to_string of the Markdown).
+    return jsonString(annotated);
   }
 
   private static String javaLocate(
       String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+    unitsJson = cstr(unitsJson);
+    context = cstr(context);
+    value = cstr(value);
     List<TextUnit> units;
     try {
       units = Locator.parseUnits(unitsJson);
@@ -339,9 +348,9 @@ public final class NativeAncorit {
     String adapted = com.ancorit.ocr.PaddleOcr.toUnitsJson(paddleJson);
 
     // block-level: context only
-    System.out.println("block: " + locate(adapted, "广州市"));
+    System.out.println("block: " + locate(adapted, "广州市", "", false));
     // value-level: context disambiguates, value pin-points inside the block
-    System.out.println("value: " + locate(adapted, "现居地：广州市 电话：13800138000", "广州市"));
+    System.out.println("value: " + locate(adapted, "现居地：广州市 电话：13800138000", "广州市", true));
     // batch: [{context, value}, ...]
     System.out.println("batch: " + locateMany(adapted, """
         [

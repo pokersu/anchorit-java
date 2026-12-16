@@ -1,6 +1,5 @@
 package com.ancorit.backend;
 
-import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import com.ancorit.core.TimeLocation;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -25,12 +24,6 @@ public final class TimeSeriesBackend {
 
   private TimeSeriesBackend() {}
 
-  /** Granularity for Whisper-style input. */
-  public enum Level {
-    SEGMENT,
-    WORD
-  }
-
   /** Generic timed segments: {@code [{"text","start","end"}]}, times in seconds. */
   public static List<TextUnit> fromSegments(String json) throws IOException {
     JsonNode root = BackendJson.readRoot(json);
@@ -52,11 +45,11 @@ public final class TimeSeriesBackend {
 
   /** Whisper-style STT JSON, at segment granularity by default. */
   public static List<TextUnit> fromWhisper(String json) throws IOException {
-    return fromWhisper(json, Level.SEGMENT);
+    return fromWhisperLevel(json, false);
   }
 
-  /** Whisper-style STT JSON, at segment or word granularity. */
-  public static List<TextUnit> fromWhisper(String json, Level level) throws IOException {
+  /** Whisper-style STT JSON; {@code wordLevel=true} extracts per-word units. */
+  public static List<TextUnit> fromWhisperLevel(String json, boolean wordLevel) throws IOException {
     JsonNode root = BackendJson.readRoot(json);
     List<TextUnit> units = new ArrayList<>();
     int order = 0;
@@ -64,7 +57,7 @@ public final class TimeSeriesBackend {
     JsonNode segmentsNode = BackendJson.field(root, "segments");
     if (segmentsNode != null && segmentsNode.isArray()) {
       for (JsonNode segment : segmentsNode) {
-        if (level == Level.SEGMENT) {
+        if (!wordLevel) {
           String text = BackendJson.str(segment, "text", "");
           if (text.isEmpty()) {
             continue;
@@ -105,7 +98,7 @@ public final class TimeSeriesBackend {
     List<TextUnit> units = new ArrayList<>();
     int order = 0;
     for (String block : srt.split("\n\n", -1)) {
-      List<String> lines = TextNormalizer.rustLines(block);
+      List<String> lines = RustCompat.lines(block);
       for (int i = 0; i < lines.size(); i++) {
         if (!lines.get(i).contains("-->")) {
           continue;
@@ -114,11 +107,11 @@ public final class TimeSeriesBackend {
         if (parts.length < 2) {
           continue;
         }
-        long startMs = srtTimestampToMs(TextNormalizer.rustTrim(parts[0]));
-        long endMs = srtTimestampToMs(TextNormalizer.rustTrim(parts[1]));
+        long startMs = srtTimestampToMs(RustCompat.trim(parts[0]));
+        long endMs = srtTimestampToMs(RustCompat.trim(parts[1]));
         StringBuilder text = new StringBuilder();
         for (int j = i + 1; j < lines.size(); j++) {
-          String t = TextNormalizer.rustTrim(lines.get(j));
+          String t = RustCompat.trim(lines.get(j));
           if (!t.isEmpty()) {
             if (!text.isEmpty()) {
               text.append(' ');
@@ -141,22 +134,22 @@ public final class TimeSeriesBackend {
       return 0L;
     }
     if (v.isNumber()) {
-      return TextNormalizer.rustRoundToLong(v.doubleValue() * 1000.0);
+      return RustCompat.roundToLong(v.doubleValue() * 1000.0);
     }
     if (v.isTextual()) {
-      return TextNormalizer.parseRustLong(v.textValue(), 0L);
+      return RustCompat.parseLong(v.textValue(), 0L);
     }
     return 0L;
   }
 
   private static long srtTimestampToMs(String ts) {
-    String t = TextNormalizer.rustTrim(ts);
+    String t = RustCompat.trim(ts);
     String[] hms = t.split(":", -1);
-    long h = TextNormalizer.parseRustLong(hms[0], 0L);
-    long m = TextNormalizer.parseRustLong(hms[1], 0L);
+    long h = RustCompat.parseLong(hms[0], 0L);
+    long m = RustCompat.parseLong(hms[1], 0L);
     String[] secMs = hms[2].split(",", -1);
-    long s = TextNormalizer.parseRustLong(secMs[0], 0L);
-    long ms = secMs.length > 1 ? TextNormalizer.parseRustLong(secMs[1], 0L) : 0L;
+    long s = RustCompat.parseLong(secMs[0], 0L);
+    long ms = secMs.length > 1 ? RustCompat.parseLong(secMs[1], 0L) : 0L;
     return ((h * 60 + m) * 60 + s) * 1000 + ms;
   }
 }

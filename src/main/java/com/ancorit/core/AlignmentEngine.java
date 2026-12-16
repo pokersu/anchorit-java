@@ -3,6 +3,7 @@ package com.ancorit.core;
 import com.ancorit.core.alignment.Alignment;
 import com.ancorit.core.alignment.SeqSmith;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -10,17 +11,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Iterative Smith-Waterman alignment of source units onto a Markdown string —
- * the Java port of anchorite's {@code bbox_alignment.py} {@code align_anchors}.
- *
- * <p>Faithful to the original: document fragmentation on {@code <!--...-->}
- * markers, an ungapped top-k first pass, uniqueness/overlap gating, span
- * assignment with source-order consistency and new-coverage, then fragment
- * splitting and iteration to convergence.
+ * the Java port of Rust {@code engine.rs} (anchorite's {@code align_anchors}).
  */
 public final class AlignmentEngine {
 
@@ -29,7 +26,8 @@ public final class AlignmentEngine {
   private static final double MATCH_FRACTION = 0.9;
   private static final double NEW_COVERAGE_FRACTION = 0.9;
 
-  private static final Pattern PAGE_MARKER = Pattern.compile("<!-{2,3}.*?-->");
+  // Rust `Regex::new(r"<!-{2,3}.*?>")`: `.` excludes only '\n' (not '\r' / Unicode line break).
+  private static final Pattern PAGE_MARKER = Pattern.compile("<!-{2,3}[^\\n]*?>");
 
   private AlignmentEngine() {}
 
@@ -39,21 +37,17 @@ public final class AlignmentEngine {
 
   private static final class AnchorFragment {
     final TextUnit unit;
-    final int[] normalized;
-    final int[] normalizedToSource;
+    final Seq seq;
 
-    AnchorFragment(TextUnit unit, int[] normalized, int[] normalizedToSource) {
+    AnchorFragment(TextUnit unit, Seq seq) {
       this.unit = unit;
-      this.normalized = normalized;
-      this.normalizedToSource = normalizedToSource;
+      this.seq = seq;
     }
 
     int len() {
-      return normalized.length;
+      return seq.len();
     }
 
-    // Value equality on the unit — mirrors anchorite's frozenset-like
-    // `set[_AnchorFragment]` deduplication (dataclass eq on the anchor).
     @Override
     public boolean equals(Object o) {
       return o instanceof AnchorFragment f && f.unit.equals(unit);
@@ -66,20 +60,20 @@ public final class AlignmentEngine {
   }
 
   private static final class DocumentFragment {
-    final int[] normalized;
-    final int[] normalizedToSource;
+    final Seq seq;
+    final long[] normalizedToSource;
     final int orderStart;
     final int orderEnd;
 
-    DocumentFragment(int[] normalized, int[] normalizedToSource, int orderStart, int orderEnd) {
-      this.normalized = normalized;
+    DocumentFragment(Seq seq, long[] normalizedToSource, int orderStart, int orderEnd) {
+      this.seq = seq;
       this.normalizedToSource = normalizedToSource;
       this.orderStart = orderStart;
       this.orderEnd = orderEnd;
     }
 
     int len() {
-      return normalized.length;
+      return seq.len();
     }
   }
 
@@ -87,102 +81,52 @@ public final class AlignmentEngine {
 
   private record AnchorHsp(AnchorFragment anchor, Alignment hsp) {}
 
-  private record AssignedRange(AnchorFragment fragment, int start, int end) {}
+  private record AssignedRange(AnchorFragment fragment, long start, long end) {}
 
-  private record FragmentCandidates(DocumentFragment fragment, List<AnchorFragment> candidates) {}
+  private record FragmentCandidates(int fragIdx, List<AnchorFragment> candidates) {}
 
   private record IterationResult(List<DocumentFragment> newSpans, List<AssignedRange> assigned) {}
+
+  private record Pair(AnchorFragment candidate, Alignment alignment) {}
 
   // ---------------------------------------------------------------------
   // Fragment construction / slicing
   // ---------------------------------------------------------------------
 
-  // Dual-path alignment: ASCII uses the dense byte matrix (1:1 with the
-  // original), non-ASCII switches to Unicode code points with rule scoring.
-  private static boolean isAsciiOnly(int[] cps) {
-    for (int cp : cps) {
-      if (cp > 0x7F) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private static byte[] encodeAscii(int[] cps) {
-    byte[] out = new byte[cps.length];
-    for (int i = 0; i < cps.length; i++) {
-      int idx = TextNormalizer.ALIGN_ALPHABET_STRICT.indexOf((char) cps[i]);
-      if (idx < 0) {
-        throw new IllegalArgumentException("code point not in ASCII alphabet");
-      }
-      out[i] = (byte) idx;
-    }
-    return out;
-  }
-
-  /**
-   * Per-pair dual-path dispatch, mirroring Rust {@code Seq} + {@code sequence::*}
-   * (byte matrix only when both sequences are pure ASCII, Unicode rule scoring otherwise).
-   */
-  private static List<Alignment> alignLocalGlobalMany(int[] frag, List<int[]> queries) {
-    boolean fragAscii = isAsciiOnly(frag);
-    byte[] fb = fragAscii ? encodeAscii(frag) : null;
-    List<Alignment> out = new ArrayList<>(queries.size());
-    for (int[] q : queries) {
-      if (fragAscii && isAsciiOnly(q)) {
-        out.add(
-            SeqSmith.localGlobalAlign(
-                fb, encodeAscii(q), TextNormalizer.SCORE_MATRIX_STRICT, GAP_OPEN, GAP_EXTEND));
-      } else {
-        out.add(SeqSmith.localGlobalAlignUnicode(frag, q, GAP_OPEN, GAP_EXTEND));
-      }
-    }
-    return out;
-  }
-
-  private static List<List<Alignment>> alignTopKMany(int[] frag, List<int[]> queries) {
-    boolean fragAscii = isAsciiOnly(frag);
-    byte[] fb = fragAscii ? encodeAscii(frag) : null;
-    List<List<Alignment>> out = new ArrayList<>(queries.size());
-    for (int[] q : queries) {
-      if (fragAscii && isAsciiOnly(q)) {
-        out.add(
-            SeqSmith.topKUngappedLocalAlign(
-                fb, encodeAscii(q), TextNormalizer.SCORE_MATRIX_STRICT, 2, false, false));
-      } else {
-        out.add(SeqSmith.topKUngappedLocalAlignUnicode(frag, q, 2, false, false));
-      }
-    }
-    return out;
-  }
-
   private static DocumentFragment makeDocumentFragment(
-      String markdown, int orderStart, int orderEnd, int s, int e) {
-    String text = (s == 0 && e == markdown.length()) ? markdown : markdown.substring(s, e);
+      String markdown, int orderStart, int orderEnd, int charStart, int charEnd, long[] byteAt) {
+    String text =
+        (charStart == 0 && charEnd == markdown.length())
+            ? markdown
+            : markdown.substring(charStart, charEnd);
     NormalizedText nt = TextNormalizer.trim(TextNormalizer.strict(text));
-    int[] map = nt.sourceMap();
-    if (s != 0) {
+    long[] map = nt.sourceMap();
+    long base = byteAt[charStart];
+    if (base != 0) {
       for (int i = 0; i < map.length; i++) {
-        map[i] += s;
+        map[i] += base;
       }
     }
-    return new DocumentFragment(nt.codepoints(), map, orderStart, orderEnd);
+    return new DocumentFragment(Seq.fromChars(nt.codepoints()), map, orderStart, orderEnd);
   }
 
   private static List<DocumentFragment> makeDocumentFragments(
       String markdown, int orderStart, int orderEnd) {
     List<DocumentFragment> out = new ArrayList<>();
-    int start = 0;
+    long[] byteAt = Utf8.byteOffsets(markdown);
     Matcher m = PAGE_MARKER.matcher(markdown);
+    int start = 0;
     while (m.find()) {
-      DocumentFragment f = makeDocumentFragment(markdown, orderStart, orderEnd, start, m.start());
+      DocumentFragment f =
+          makeDocumentFragment(markdown, orderStart, orderEnd, start, m.start(), byteAt);
       if (f.len() > 0) {
         out.add(f);
       }
       start = m.end();
     }
     if (start < markdown.length()) {
-      DocumentFragment f = makeDocumentFragment(markdown, orderStart, orderEnd, start, markdown.length());
+      DocumentFragment f =
+          makeDocumentFragment(markdown, orderStart, orderEnd, start, markdown.length(), byteAt);
       if (f.len() > 0) {
         out.add(f);
       }
@@ -193,48 +137,47 @@ public final class AlignmentEngine {
   private static DocumentFragment sliceDocumentFragment(
       DocumentFragment span, int start, int end, int orderStart, int orderEnd) {
     if (start >= end) {
-      return new DocumentFragment(new int[0], new int[] {0}, orderStart, orderEnd);
+      return new DocumentFragment(Seq.fromChars(new int[0]), new long[] {0}, orderStart, orderEnd);
     }
-    int[] nSub = java.util.Arrays.copyOfRange(span.normalized, start, end);
-    int[] mapSub = java.util.Arrays.copyOfRange(span.normalizedToSource, start, end + 1);
-    return new DocumentFragment(nSub, mapSub, orderStart, orderEnd);
+    Seq sub = span.seq.slice(start, end);
+    long[] map = Arrays.copyOfRange(span.normalizedToSource, start, end + 1);
+    return new DocumentFragment(sub, map, orderStart, orderEnd);
   }
 
   // ---------------------------------------------------------------------
   // Candidate computation / high-confidence selection
   // ---------------------------------------------------------------------
 
-  private static Map<AnchorFragment, List<Hsp>> computeCandidateAlignments(
-      List<DocumentFragment> fragments, List<AnchorFragment> anchorSpans, boolean withUngapped) {
-    Map<AnchorFragment, List<Hsp>> hsps = new HashMap<>();
+  private static Map<Integer, List<Hsp>> computeCandidateAlignments(
+      List<DocumentFragment> fragments,
+      List<AnchorFragment> anchorSpans,
+      boolean withUngapped) {
+    Map<Integer, List<Hsp>> hsps = new HashMap<>();
     for (int i = 0; i < fragments.size(); i++) {
       DocumentFragment frag = fragments.get(i);
-      List<AnchorFragment> compatible = new ArrayList<>();
-      for (AnchorFragment a : anchorSpans) {
-        int order = a.unit.sourceIndex();
+      List<Integer> compatible = new ArrayList<>();
+      for (int idx = 0; idx < anchorSpans.size(); idx++) {
+        int order = anchorSpans.get(idx).unit.sourceIndex();
         if (order < 0 || (order >= frag.orderStart && order < frag.orderEnd)) {
-          compatible.add(a);
+          compatible.add(idx);
         }
       }
       if (compatible.isEmpty()) {
         continue;
       }
-      List<int[]> queries = new ArrayList<>();
-      for (AnchorFragment a : compatible) {
-        queries.add(a.normalized);
-      }
       if (withUngapped) {
-        List<List<Alignment>> results = alignTopKMany(frag.normalized, queries);
-        for (int j = 0; j < compatible.size(); j++) {
-          AnchorFragment a = compatible.get(j);
-          for (Alignment aln : results.get(j)) {
-            hsps.computeIfAbsent(a, k -> new ArrayList<>()).add(new Hsp(i, aln));
+        for (int idx : compatible) {
+          AnchorFragment a = anchorSpans.get(idx);
+          List<Alignment> alns = Seq.topKUngapped(frag.seq, a.seq, 2);
+          for (Alignment aln : alns) {
+            hsps.computeIfAbsent(idx, k -> new ArrayList<>()).add(new Hsp(i, aln));
           }
         }
       } else {
-        List<Alignment> results = alignLocalGlobalMany(frag.normalized, queries);
-        for (int j = 0; j < compatible.size(); j++) {
-          hsps.computeIfAbsent(compatible.get(j), k -> new ArrayList<>()).add(new Hsp(i, results.get(j)));
+        for (int idx : compatible) {
+          AnchorFragment a = anchorSpans.get(idx);
+          Alignment aln = Seq.localGlobalAlign(frag.seq, a.seq, GAP_OPEN, GAP_EXTEND);
+          hsps.computeIfAbsent(idx, k -> new ArrayList<>()).add(new Hsp(i, aln));
         }
       }
     }
@@ -247,35 +190,38 @@ public final class AlignmentEngine {
       double uniquenessThreshold,
       double minOverlap,
       boolean withUngapped) {
-    Map<AnchorFragment, List<Hsp>> hsps = computeCandidateAlignments(fragments, anchorSpans, withUngapped);
+    Map<Integer, List<Hsp>> hsps = computeCandidateAlignments(fragments, anchorSpans, withUngapped);
     Map<Integer, List<AnchorHsp>> assignments = new HashMap<>();
 
-    for (AnchorFragment a : anchorSpans) {
-      List<Hsp> list = hsps.get(a);
+    for (int idx = 0; idx < anchorSpans.size(); idx++) {
+      AnchorFragment a = anchorSpans.get(idx);
+      List<Hsp> list = hsps.get(idx);
       if (list == null || list.isEmpty()) {
         continue;
       }
-      list.sort(Comparator.comparingInt((Hsp h) -> h.alignment().score()).reversed());
-      Hsp best = list.get(0);
-      if (list.size() > 1 && list.get(1).alignment().score() >= best.alignment().score() * uniquenessThreshold) {
+      List<Hsp> sorted = new ArrayList<>(list);
+      sorted.sort((x, y) -> Integer.compare(y.alignment().score(), x.alignment().score()));
+      Hsp best = sorted.get(0);
+      if (sorted.size() > 1
+          && sorted.get(1).alignment().score() >= best.alignment().score() * uniquenessThreshold) {
         continue;
       }
       if (best.alignment().stats().len() >= minOverlap * a.len()) {
-        assignments.computeIfAbsent(best.fragIdx(), k -> new ArrayList<>()).add(new AnchorHsp(a, best.alignment()));
+        assignments.computeIfAbsent(best.fragIdx(), k -> new ArrayList<>())
+            .add(new AnchorHsp(a, best.alignment()));
       }
     }
 
     List<FragmentCandidates> result = new ArrayList<>();
-    assignments.entrySet().stream()
-        .sorted(Map.Entry.comparingByKey())
-        .forEach(
-            e -> {
-              e.getValue().sort((x, y) -> Integer.compare(y.hsp().score(), x.hsp().score()));
-              result.add(
-                  new FragmentCandidates(
-                      fragments.get(e.getKey()),
-                      e.getValue().stream().map(AnchorHsp::anchor).toList()));
-            });
+    for (Map.Entry<Integer, List<AnchorHsp>> e : new TreeMap<>(assignments).entrySet()) {
+      List<AnchorHsp> list = e.getValue();
+      list.sort((x, y) -> Integer.compare(y.hsp().score(), x.hsp().score()));
+      List<AnchorFragment> candidates = new ArrayList<>(list.size());
+      for (AnchorHsp ah : list) {
+        candidates.add(ah.anchor());
+      }
+      result.add(new FragmentCandidates(e.getKey(), candidates));
+    }
     return result;
   }
 
@@ -289,8 +235,8 @@ public final class AlignmentEngine {
 
   private static boolean orderConsistent(
       Span r, int order, Map<Integer, List<Span>> orderSpans) {
-    int lower = r.start();
-    int upper = r.end();
+    long lower = r.start();
+    long upper = r.end();
     for (Map.Entry<Integer, List<Span>> e : orderSpans.entrySet()) {
       if (e.getKey() < order) {
         for (Span s : e.getValue()) {
@@ -330,25 +276,21 @@ public final class AlignmentEngine {
         filtered.add(c);
       }
     }
-    List<int[]> queries = new ArrayList<>();
-    for (AnchorFragment c : filtered) {
-      queries.add(c.normalized);
-    }
-    List<Alignment> alignments = alignLocalGlobalMany(fragment.normalized, queries);
 
-    List<Object[]> pairs = new ArrayList<>(); // {fragment, alignment}
-    for (int i = 0; i < filtered.size(); i++) {
-      pairs.add(new Object[] {filtered.get(i), alignments.get(i)});
+    List<Pair> pairs = new ArrayList<>(filtered.size());
+    for (AnchorFragment c : filtered) {
+      Alignment aln = Seq.localGlobalAlign(fragment.seq, c.seq, GAP_OPEN, GAP_EXTEND);
+      pairs.add(new Pair(c, aln));
     }
-    pairs.sort((x, y) -> Integer.compare(((Alignment) y[1]).score(), ((Alignment) x[1]).score()));
+    pairs.sort((x, y) -> Integer.compare(y.alignment().score(), x.alignment().score()));
 
     List<AssignedRange> assignments = new ArrayList<>();
     List<Span> covered = new ArrayList<>();
     Map<Integer, List<Span>> orderSpans = new HashMap<>();
 
-    for (Object[] pair : pairs) {
-      AnchorFragment candidate = (AnchorFragment) pair[0];
-      Alignment alignment = (Alignment) pair[1];
+    for (Pair pair : pairs) {
+      AnchorFragment candidate = pair.candidate();
+      Alignment alignment = pair.alignment();
       if (alignment.stats().numExactMatches() < candidate.len() * MATCH_FRACTION) {
         continue;
       }
@@ -358,9 +300,9 @@ public final class AlignmentEngine {
         continue;
       }
       List<Span> rUncovered = RangeOps.subtract(List.of(r), covered);
-      int uncoveredChars = 0;
+      long uncoveredChars = 0;
       for (Span s : rUncovered) {
-        uncoveredChars += s.length();
+        uncoveredChars += s.len();
       }
       if (uncoveredChars < candidate.len() * NEW_COVERAGE_FRACTION) {
         continue;
@@ -370,27 +312,30 @@ public final class AlignmentEngine {
       }
       covered = RangeOps.union(covered, rUncovered);
 
-      int docStart = fragment.normalizedToSource[rUncovered.get(0).start()];
-      int docEnd = fragment.normalizedToSource[rUncovered.get(rUncovered.size() - 1).end()];
+      long docStart = fragment.normalizedToSource[(int) rUncovered.get(0).start()];
+      long docEnd =
+          fragment.normalizedToSource
+              [(int) rUncovered.get(rUncovered.size() - 1).end()];
       assignments.add(new AssignedRange(candidate, docStart, docEnd));
     }
 
     Map<Integer, Span> orderSpanBounds = new HashMap<>();
-    orderSpans.entrySet().stream()
-        .sorted(Map.Entry.comparingByKey())
-        .forEach(
-            e -> {
-              List<Span> spans = e.getValue();
-              int minStart = spans.stream().mapToInt(Span::start).min().orElse(0);
-              int maxEnd = spans.stream().mapToInt(Span::end).max().orElse(0);
-              orderSpanBounds.put(e.getKey(), new Span(minStart, maxEnd));
-            });
+    for (Map.Entry<Integer, List<Span>> e : orderSpans.entrySet()) {
+      long minStart = Long.MAX_VALUE;
+      long maxEnd = Long.MIN_VALUE;
+      for (Span s : e.getValue()) {
+        minStart = Math.min(minStart, s.start());
+        maxEnd = Math.max(maxEnd, s.end());
+      }
+      orderSpanBounds.put(e.getKey(), new Span(minStart, maxEnd));
+    }
 
     List<Span> uncovered = RangeOps.subtract(List.of(new Span(0, fragment.len())), covered);
     List<DocumentFragment> newSpans = new ArrayList<>();
     for (Span s : uncovered) {
       int[] pr = orderRangeForRange(fragment.orderStart, fragment.orderEnd, s, orderSpanBounds);
-      DocumentFragment nf = sliceDocumentFragment(fragment, s.start(), s.end(), pr[0], pr[1]);
+      DocumentFragment nf =
+          sliceDocumentFragment(fragment, (int) s.start(), (int) s.end(), pr[0], pr[1]);
       if (nf.len() > 0) {
         newSpans.add(nf);
       }
@@ -410,33 +355,40 @@ public final class AlignmentEngine {
       double minOverlap) {
     List<AnchorFragment> sortedAnchors = new ArrayList<>(anchorSpans);
     sortedAnchors.sort(
-        Comparator.comparingInt((AnchorFragment a) -> Math.max(0, a.unit.sourceIndex()))
-            .thenComparing(a -> a.unit.text()));
+        (a, b) -> {
+          int c =
+              Integer.compare(
+                  Math.max(0, a.unit.sourceIndex()), Math.max(0, b.unit.sourceIndex()));
+          if (c != 0) {
+            return c;
+          }
+          return TextNormalizer.rustStringCompare(a.unit.text(), b.unit.text());
+        });
 
     List<FragmentCandidates> candidates =
         assignHighConfidenceSpans(
             spans, sortedAnchors, uniquenessThreshold, minOverlap, iterationNum == 1);
 
     if (candidates.isEmpty()) {
-      return new IterationResult(spans, List.of());
+      return new IterationResult(new ArrayList<>(spans), List.of());
     }
 
     List<DocumentFragment> newSpans = new ArrayList<>();
     List<AssignedRange> allAssigned = new ArrayList<>();
-    Set<DocumentFragment> matchedSpans = new LinkedHashSet<>();
+    boolean[] matchedSpans = new boolean[spans.size()];
 
     for (FragmentCandidates fc : candidates) {
-      matchedSpans.add(fc.fragment());
-      AssignResult res = assignSpans(fc.fragment(), fc.candidates());
+      matchedSpans[fc.fragIdx()] = true;
+      AssignResult res = assignSpans(spans.get(fc.fragIdx()), fc.candidates());
       if (!res.assignments().isEmpty()) {
         allAssigned.addAll(res.assignments());
       }
       newSpans.addAll(res.newSpans());
     }
 
-    for (DocumentFragment s : spans) {
-      if (!matchedSpans.contains(s)) {
-        newSpans.add(s);
+    for (int i = 0; i < spans.size(); i++) {
+      if (!matchedSpans[i]) {
+        newSpans.add(spans.get(i));
       }
     }
     return new IterationResult(newSpans, allAssigned);
@@ -446,16 +398,13 @@ public final class AlignmentEngine {
   // Public entry points
   // ---------------------------------------------------------------------
 
-  /**
-   * Align a sequence of {@link Anchor}s to a Markdown string and return each
-   * anchor's {@code (start, end)} character range (anchorite's {@code align}).
-   */
+  /** Align anchors to a Markdown string and return each anchor's UTF-8 byte span. */
   public static Map<Anchor, Span> alignAnchors(
       String markdown, List<Anchor> anchors, double uniquenessThreshold, double minOverlap) {
     Map<TextUnit, Anchor> unitToAnchor = new HashMap<>();
     List<TextUnit> units = new ArrayList<>();
     for (Anchor a : anchors) {
-      TextUnit u = a.toTextUnit();
+      TextUnit u = new TextUnit(a.text(), a.boxes().get(0), a.page());
       units.add(u);
       unitToAnchor.putIfAbsent(u, a);
     }
@@ -470,10 +419,10 @@ public final class AlignmentEngine {
     return result;
   }
 
-  /** Generalized entry point (source units -> aligned spans). */
+  /** Generalized entry point: source units -> aligned UTF-8 byte spans. */
   public static List<AlignedSpan> align(
-      String derivedText, List<TextUnit> units, AlignOptions options) {
-    return alignCore(derivedText, units, options.uniquenessThreshold(), options.minOverlap());
+      String markdown, List<TextUnit> units, double uniquenessThreshold, double minOverlap) {
+    return alignCore(markdown, units, uniquenessThreshold, minOverlap);
   }
 
   private static List<AlignedSpan> alignCore(
@@ -481,8 +430,8 @@ public final class AlignmentEngine {
     Set<AnchorFragment> anchorSpans = new LinkedHashSet<>();
     for (TextUnit u : units) {
       NormalizedText q = TextNormalizer.trim(TextNormalizer.strict(u.text()));
-      if (q.length() > 0) {
-        anchorSpans.add(new AnchorFragment(u, q.codepoints(), q.sourceMap()));
+      if (!q.isEmpty()) {
+        anchorSpans.add(new AnchorFragment(u, Seq.fromChars(q.codepoints())));
       }
     }
     if (anchorSpans.isEmpty()) {
@@ -499,30 +448,30 @@ public final class AlignmentEngine {
     int iteration = 0;
     while (true) {
       iteration++;
-      IterationResult r = processIteration(iteration, spans, anchorSpans, uniquenessThreshold, minOverlap);
+      IterationResult r =
+          processIteration(iteration, spans, anchorSpans, uniquenessThreshold, minOverlap);
+      boolean assignedThisIter = !r.assigned().isEmpty();
       spans = r.newSpans();
-      if (!r.assigned().isEmpty()) {
-        allAssigned.addAll(r.assigned());
+      if (assignedThisIter) {
         Set<AnchorFragment> assignedSet = new HashSet<>();
         for (AssignedRange ar : r.assigned()) {
           assignedSet.add(ar.fragment());
         }
         anchorSpans.removeAll(assignedSet);
+        allAssigned.addAll(r.assigned());
       }
-      if (anchorSpans.isEmpty() || (iteration > 1 && r.assigned().isEmpty())) {
+      if (anchorSpans.isEmpty() || (iteration > 1 && !assignedThisIter)) {
         break;
       }
     }
 
     List<AlignedSpan> result = new ArrayList<>();
     for (AssignedRange ar : allAssigned) {
-      result.add(
-          new AlignedSpan(
-              ar.fragment().unit, ar.start(), ar.end(), 0, 0.0));
+      result.add(new AlignedSpan(ar.fragment().unit, ar.start(), ar.end(), 0, 0.0));
     }
     result.sort(
         Comparator.comparingInt((AlignedSpan s) -> s.unit().sourceIndex())
-            .thenComparingInt(AlignedSpan::start));
+            .thenComparingLong(AlignedSpan::start));
     return result;
   }
 }

@@ -124,7 +124,7 @@ class BackendRustParityTest {
         new Object[] {new TimeLocation(-3476996, 0)},
         new int[] {0});
     assertTrue(
-        TimeSeriesBackend.fromWhisper("{\"segments\":[{\"words\":[]}]}", TimeSeriesBackend.Level.WORD)
+        TimeSeriesBackend.fromWhisperLevel("{\"segments\":[{\"words\":[]}]}", true)
             .isEmpty());
   }
 

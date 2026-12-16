@@ -123,7 +123,7 @@ public final class MarkdownSegments {
   }
 
   private static List<MarkdownSegment> segmentsFromBlock(
-      String blockText, Integer page, int mdStart, int mdEnd) {
+      String blockText, Integer page, long mdStart, long mdEnd) {
     String text = TextNormalizer.rustTrim(blockText);
     if (text.isEmpty()) {
       return List.of();
@@ -225,12 +225,12 @@ public final class MarkdownSegments {
 
     List<MarkdownSegment> segments = new ArrayList<>();
     int markerPage = -1;
-    int blockStart = 0;
+    long blockStart = 0;
 
     String[] blocks = normalized.split("\n\n", -1);
     for (String block : blocks) {
-      int mdStart = blockStart;
-      int mdEnd = mdStart + block.length();
+      long mdStart = blockStart;
+      long mdEnd = mdStart + Utf8.byteLength(block);
       blockStart = mdEnd + 2; // "\n\n"
 
       Matcher pm = PAGE_MARKER.matcher(block);

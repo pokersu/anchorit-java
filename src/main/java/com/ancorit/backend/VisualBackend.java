@@ -1,7 +1,6 @@
 package com.ancorit.backend;
 
 import com.ancorit.core.BBoxLocation;
-import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
@@ -40,12 +39,12 @@ public final class VisualBackend {
    * @param scale  multiplier applied to every coordinate (pass {@code 1000} for
    *               0-1 normalized input)
    */
-  public static List<TextUnit> fromRects(String json, String layout, double scale) throws IOException {
-    return fromRectsWith(json, layout, scale);
+  public static List<TextUnit> fromRectsWith(String json, String layout, double scale)
+      throws IOException {
+    return fromRectsImpl(json, layout, scale);
   }
 
-  /** Rust {@code from_rects_with}: malformed rect entries (wrong length) are skipped, not fatal. */
-  private static List<TextUnit> fromRectsWith(String json, String layout, double scale)
+  private static List<TextUnit> fromRectsImpl(String json, String layout, double scale)
       throws IOException {
     JsonNode root = BackendJson.readRoot(json);
     List<TextUnit> units = new ArrayList<>();
@@ -169,10 +168,10 @@ public final class VisualBackend {
               "unknown layout " + layout + "; use tlbr, ltrb, or ltwh");
     }
     return new BBoxLocation(
-        TextNormalizer.rustRoundToInt(top),
-        TextNormalizer.rustRoundToInt(left),
-        TextNormalizer.rustRoundToInt(bottom),
-        TextNormalizer.rustRoundToInt(right));
+        RustCompat.roundToInt(top),
+        RustCompat.roundToInt(left),
+        RustCompat.roundToInt(bottom),
+        RustCompat.roundToInt(right));
   }
 
   /** Rust {@code layout.textAnchor.textSegments[].startIndex/endIndex} parse. */
@@ -180,7 +179,7 @@ public final class VisualBackend {
     if (node == null || !node.isTextual()) {
       return fallback;
     }
-    Long value = TextNormalizer.parseRustUsize(node.textValue());
+    Long value = RustCompat.parseUsize(node.textValue());
     return value == null ? fallback : value;
   }
 
@@ -222,9 +221,9 @@ public final class VisualBackend {
       maxY = Math.max(maxY, y);
     }
     return new BBoxLocation(
-        TextNormalizer.rustRoundToInt(minY * 1000.0),
-        TextNormalizer.rustRoundToInt(minX * 1000.0),
-        TextNormalizer.rustRoundToInt(maxY * 1000.0),
-        TextNormalizer.rustRoundToInt(maxX * 1000.0));
+        RustCompat.roundToInt(minY * 1000.0),
+        RustCompat.roundToInt(minX * 1000.0),
+        RustCompat.roundToInt(maxY * 1000.0),
+        RustCompat.roundToInt(maxX * 1000.0));
   }
 }

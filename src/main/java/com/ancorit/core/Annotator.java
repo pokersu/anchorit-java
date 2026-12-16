@@ -1,16 +1,17 @@
 package com.ancorit.core;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Injects coordinate spans into Markdown — the Java port of anchorite's
- * {@code annotate}, including math-block edge snapping and the exact
+ * Injects coordinate spans into Markdown — the Java port of Rust
+ * {@code annotate::annotate}, including math-block edge snapping and the exact
  * insertion ordering that handles nested/overlapping spans.
+ *
+ * <p>All span positions are UTF-8 byte offsets, like the Rust implementation.
  */
 public final class Annotator {
 
@@ -26,11 +27,14 @@ public final class Annotator {
     for (Map.Entry<Anchor, Span> e : alignment.entrySet()) {
       Anchor a = e.getKey();
       StringBuilder box = new StringBuilder();
-      for (BBoxLocation b : a.boxes()) {
-        if (box.length() > 0) {
-          box.append(';');
+      for (Location loc : a.boxes()) {
+        if (loc instanceof BBoxLocation b) {
+          if (box.length() > 0) {
+            box.append(';');
+          }
+          box.append(b.top()).append(',').append(b.left()).append(',').append(b.bottom())
+              .append(',').append(b.right());
         }
-        box.append(b.top()).append(',').append(b.left()).append(',').append(b.bottom()).append(',').append(b.right());
       }
       spans.add(new TagSpan(e.getValue().start(), e.getValue().end(), box.toString(), a.page(), i++));
     }
@@ -42,20 +46,22 @@ public final class Annotator {
     List<TagSpan> tags = new ArrayList<>();
     int i = 0;
     for (AlignedSpan s : spans) {
-      tags.add(new TagSpan(s.start(), s.end(), Locations.encode(s.location()), s.unit().sourceIndex(), i++));
+      tags.add(new TagSpan(s.start(), s.end(), Locations.encode(s.unit().location()),
+          s.unit().sourceIndex(), i++));
     }
     return annotateCore(text, tags, false);
   }
 
-  private record TagSpan(int start, int end, String locationStr, int page, int index) {}
+  private record TagSpan(long start, long end, String locationStr, int page, int index) {}
 
-  private record Insertion(int position, boolean isClosing, int length, int index, String tag) {}
+  private record Insertion(long position, boolean isClosing, long length, int index, String tag) {}
 
   private static String annotateCore(String text, List<TagSpan> spans, boolean bboxMode) {
+    long[] byteAt = Utf8.byteOffsets(text);
     List<Span> mathRanges = new ArrayList<>();
     Matcher m = MATH.matcher(text);
     while (m.find()) {
-      mathRanges.add(new Span(m.start(), m.end()));
+      mathRanges.add(new Span(byteAt[m.start()], byteAt[m.end()]));
     }
 
     List<Insertion> insertions = new ArrayList<>();
@@ -63,8 +69,8 @@ public final class Annotator {
       if (s.start() == s.end()) {
         continue;
       }
-      int start = s.start();
-      int end = s.end();
+      long start = s.start();
+      long end = s.end();
       for (Span mathRange : mathRanges) {
         if (Math.max(start, mathRange.start()) < Math.min(end, mathRange.end())) {
           start = Math.min(start, mathRange.start());
@@ -82,21 +88,19 @@ public final class Annotator {
       insertions.add(new Insertion(end, true, end - start, s.index(), "</span>"));
     }
 
-    // Sort into final left-to-right output order: ascending position, and for
-    // tags sharing a position the reverse of the old reverse-insertion order
-    // (matches Rust annotate_core's linear rebuild).
     insertions.sort((x, y) -> compareInsertion(y, x));
 
-    int extra = 0;
+    long extra = 0;
     for (Insertion ins : insertions) {
       extra += ins.tag().length();
     }
-    StringBuilder sb = new StringBuilder(text.length() + extra);
+    StringBuilder sb = new StringBuilder(text.length() + (int) Math.min(Integer.MAX_VALUE - 8, extra));
     int cursor = 0;
     for (Insertion ins : insertions) {
-      sb.append(text, cursor, ins.position());
+      int pos = Utf8.charIndexAtByteOffset(text, ins.position());
+      sb.append(text, cursor, pos);
       sb.append(ins.tag());
-      cursor = ins.position();
+      cursor = pos;
     }
     sb.append(text, cursor, text.length());
     return sb.toString();
@@ -104,7 +108,7 @@ public final class Annotator {
 
   /** Order in which insertions were applied by the old reverse-position loop. */
   private static int compareInsertion(Insertion x, Insertion y) {
-    int c = Integer.compare(y.position(), x.position());
+    int c = Long.compare(y.position(), x.position());
     if (c != 0) {
       return c;
     }
@@ -114,8 +118,8 @@ public final class Annotator {
     }
     c =
         x.isClosing()
-            ? Integer.compare(y.length(), x.length())
-            : Integer.compare(x.length(), y.length());
+            ? Long.compare(y.length(), x.length())
+            : Long.compare(x.length(), y.length());
     if (c != 0) {
       return c;
     }

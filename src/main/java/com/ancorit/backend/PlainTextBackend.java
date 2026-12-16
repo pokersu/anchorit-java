@@ -1,7 +1,6 @@
 package com.ancorit.backend;
 
 import com.ancorit.core.OffsetLocation;
-import com.ancorit.core.TextNormalizer;
 import com.ancorit.core.TextUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +22,7 @@ public final class PlainTextBackend {
   /** One unit per non-blank line. */
   public static List<TextUnit> fromLines(String text) {
     List<TextUnit> units = new ArrayList<>();
-    int[] byteAt = utf8ByteOffsets(text);
+    long[] byteAt = utf8ByteOffsets(text);
     int n = text.length();
     int order = 0;
     int lineStart = 0;
@@ -48,7 +47,7 @@ public final class PlainTextBackend {
   /** One unit per blank-line-delimited paragraph. */
   public static List<TextUnit> fromParagraphs(String text) {
     List<TextUnit> units = new ArrayList<>();
-    int[] byteAt = utf8ByteOffsets(text);
+    long[] byteAt = utf8ByteOffsets(text);
     int order = 0;
     int start = 0;
     int i = 0;
@@ -85,7 +84,7 @@ public final class PlainTextBackend {
     int i = from;
     while (i < to) {
       int cp = text.codePointAt(i);
-      if (!TextNormalizer.isRustWhitespace(cp)) {
+      if (!RustCompat.isWhitespace(cp)) {
         return false;
       }
       i += Character.charCount(cp);
@@ -94,10 +93,10 @@ public final class PlainTextBackend {
   }
 
   /** UTF-8 byte offset of every UTF-16 char boundary in {@code text}. */
-  private static int[] utf8ByteOffsets(String text) {
+  private static long[] utf8ByteOffsets(String text) {
     int n = text.length();
-    int[] off = new int[n + 1];
-    int bytes = 0;
+    long[] off = new long[n + 1];
+    long bytes = 0;
     int i = 0;
     while (i < n) {
       off[i] = bytes;
@@ -106,7 +105,7 @@ public final class PlainTextBackend {
       if (cc == 2) {
         off[i + 1] = bytes;
       }
-      bytes += TextNormalizer.utf8Len(cp);
+      bytes += RustCompat.utf8Len(cp);
       i += cc;
     }
     off[n] = bytes;
@@ -119,28 +118,28 @@ public final class PlainTextBackend {
       String text,
       int from,
       int to,
-      int fromByte,
-      int toByte,
+      long fromByte,
+      long toByte,
       int order) {
     int leading = from;
-    int leadingByte = fromByte;
+    long leadingByte = fromByte;
     while (leading < to) {
       int cp = text.codePointAt(leading);
-      if (!TextNormalizer.isRustWhitespace(cp)) {
+      if (!RustCompat.isWhitespace(cp)) {
         break;
       }
       leading += Character.charCount(cp);
-      leadingByte += TextNormalizer.utf8Len(cp);
+      leadingByte += RustCompat.utf8Len(cp);
     }
     int trailing = to;
-    int trailingByte = toByte;
+    long trailingByte = toByte;
     while (trailing > leading) {
       int cp = text.codePointBefore(trailing);
-      if (!TextNormalizer.isRustWhitespace(cp)) {
+      if (!RustCompat.isWhitespace(cp)) {
         break;
       }
       trailing -= Character.charCount(cp);
-      trailingByte -= TextNormalizer.utf8Len(cp);
+      trailingByte -= RustCompat.utf8Len(cp);
     }
     if (leading >= trailing) {
       return 0;
