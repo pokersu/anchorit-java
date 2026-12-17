@@ -62,8 +62,23 @@ public final class Ancorit {
   }
 
   public static String locate(
+      String unitsJson, String context, String value, boolean precise, boolean fallbackToContext) {
+    return Locator.locate(unitsJson, context, value, precise, fallbackToContext);
+  }
+
+  public static String locate(
       String unitsJson, String context, String value, boolean precise, double valueCoverage) {
     return Locator.locate(unitsJson, context, value, precise, valueCoverage);
+  }
+
+  public static String locate(
+      String unitsJson,
+      String context,
+      String value,
+      boolean precise,
+      double valueCoverage,
+      boolean fallbackToContext) {
+    return Locator.locate(unitsJson, context, value, precise, valueCoverage, fallbackToContext);
   }
 
   /** Pure-Java batch locate: same JSON response shape as {@link Locator#locateMany}. */

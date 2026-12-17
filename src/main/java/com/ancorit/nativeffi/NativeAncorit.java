@@ -71,6 +71,7 @@ public final class NativeAncorit {
                     ValueLayout.ADDRESS,
                     ValueLayout.ADDRESS,
                     ValueLayout.ADDRESS,
+                    ValueLayout.JAVA_BYTE,
                     ValueLayout.JAVA_BYTE));
         locateMany =
             linker.downcallHandle(
@@ -85,7 +86,8 @@ public final class NativeAncorit {
                     ValueLayout.ADDRESS,
                     ValueLayout.ADDRESS,
                     ValueLayout.JAVA_BYTE,
-                    ValueLayout.JAVA_DOUBLE));
+                    ValueLayout.JAVA_DOUBLE,
+                    ValueLayout.JAVA_BYTE));
         free =
             linker.downcallHandle(
                 lib.find("ancorit_free").orElseThrow(),
@@ -170,16 +172,29 @@ public final class NativeAncorit {
    * @return a JSON array of matches
    */
   public static String locate(String unitsJson, String context, String value, boolean precise) {
+    return locate(unitsJson, context, value, precise, true);
+  }
+
+  /**
+   * Like {@link #locate(String, String, String, boolean)}, with an explicit
+   * {@code fallbackToContext}: when the value is uncertain (below coverage
+   * threshold / no hit), {@code true} falls back to the block-level context
+   * result; {@code false} returns an empty JSON array.
+   */
+  public static String locate(
+      String unitsJson, String context, String value, boolean precise, boolean fallbackToContext) {
     if (!isUsingNative()) {
-      return javaLocate(unitsJson, context, value, precise, Locator.DEFAULT_VALUE_COVERAGE);
+      return javaLocate(
+          unitsJson, context, value, precise, Locator.DEFAULT_VALUE_COVERAGE, fallbackToContext);
     }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
       MemorySegment val = arena.allocateUtf8String(value);
       byte p = (byte) (precise ? 1 : 0);
+      byte f = (byte) (fallbackToContext ? 1 : 0);
 
-      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val, p);
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val, p, f);
       if (result.address() == 0) {
         throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
       }
@@ -204,17 +219,34 @@ public final class NativeAncorit {
    */
   public static String locate(
       String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+    return locate(unitsJson, context, value, precise, valueCoverage, true);
+  }
+
+  /**
+   * Locate with an explicit value-coverage threshold and fallback switch.
+   *
+   * @param fallbackToContext when the value is uncertain, {@code true} falls back
+   *     to the block-level context result; {@code false} returns an empty JSON array
+   */
+  public static String locate(
+      String unitsJson,
+      String context,
+      String value,
+      boolean precise,
+      double valueCoverage,
+      boolean fallbackToContext) {
     if (!isUsingNative()) {
-      return javaLocate(unitsJson, context, value, precise, valueCoverage);
+      return javaLocate(unitsJson, context, value, precise, valueCoverage, fallbackToContext);
     }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
       MemorySegment ctx = arena.allocateUtf8String(context);
       MemorySegment val = arena.allocateUtf8String(value);
       byte p = (byte) (precise ? 1 : 0);
+      byte f = (byte) (fallbackToContext ? 1 : 0);
 
       MemorySegment result =
-          (MemorySegment) LOCATE_WITH_COVERAGE.invokeExact(units, ctx, val, p, valueCoverage);
+          (MemorySegment) LOCATE_WITH_COVERAGE.invokeExact(units, ctx, val, p, valueCoverage, f);
       if (result.address() == 0) {
         throw new IllegalArgumentException("ancorit_locate_with_coverage failed (bad units JSON?)");
       }
@@ -314,7 +346,12 @@ public final class NativeAncorit {
   }
 
   private static String javaLocate(
-      String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+      String unitsJson,
+      String context,
+      String value,
+      boolean precise,
+      double valueCoverage,
+      boolean fallbackToContext) {
     unitsJson = cstr(unitsJson);
     context = cstr(context);
     value = cstr(value);
@@ -328,7 +365,7 @@ public final class NativeAncorit {
       // FFI returns null for an empty units array.
       throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
     }
-    return Locator.locate(unitsJson, context, value, precise, valueCoverage);
+    return Locator.locate(unitsJson, context, value, precise, valueCoverage, fallbackToContext);
   }
 
   public static void main(String[] args) {

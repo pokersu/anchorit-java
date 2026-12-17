@@ -149,7 +149,22 @@ public final class Locator {
   /** Rust {@code locate}: locate one context/value with default value coverage. */
   public static List<Match> locate(
       Prepared prepared, String context, String value, boolean precise) {
-    return locateWithCoverage(prepared, context, value, precise, DEFAULT_VALUE_COVERAGE);
+    return locate(prepared, context, value, precise, true);
+  }
+
+  /**
+   * Rust {@code locate} with an explicit {@code fallback_to_context}: when the
+   * value is uncertain (below threshold / no hit), {@code true} falls back to
+   * the block-level context result; {@code false} returns an empty list.
+   */
+  public static List<Match> locate(
+      Prepared prepared,
+      String context,
+      String value,
+      boolean precise,
+      boolean fallbackToContext) {
+    return locateWithCoverage(
+        prepared, context, value, precise, DEFAULT_VALUE_COVERAGE, fallbackToContext);
   }
 
   /** Rust {@code locate_with_coverage}. */
@@ -159,6 +174,17 @@ public final class Locator {
       String value,
       boolean precise,
       double valueCoverage) {
+    return locateWithCoverage(prepared, context, value, precise, valueCoverage, true);
+  }
+
+  /** Rust {@code locate_with_coverage} with an explicit {@code fallback_to_context}. */
+  public static List<Match> locateWithCoverage(
+      Prepared prepared,
+      String context,
+      String value,
+      boolean precise,
+      double valueCoverage,
+      boolean fallbackToContext) {
     Seq q = normalizeSeq(context);
     Seq v = normalizeSeq(value);
     if (q.isEmpty() || prepared.full.isEmpty()) {
@@ -229,7 +255,11 @@ public final class Locator {
           }
         }
       }
-      // Value below coverage threshold: fall back to block-level.
+      // Value 未达覆盖率阈值 / 无命中：value 不确定。
+      if (!fallbackToContext) {
+        return List.of();
+      }
+      // fallback_to_context=true：退化为块级。
     }
 
     // Block-level: return all units covered by context.
@@ -427,15 +457,34 @@ public final class Locator {
 
   /** Locate one context/value; returns the FFI-shaped JSON array. */
   public static String locate(String unitsJson, String context, String value, boolean precise) {
-    return locate(unitsJson, context, value, precise, DEFAULT_VALUE_COVERAGE);
+    return locate(unitsJson, context, value, precise, DEFAULT_VALUE_COVERAGE, true);
+  }
+
+  /** Locate one context/value with an explicit fallback switch (default coverage). */
+  public static String locate(
+      String unitsJson, String context, String value, boolean precise, boolean fallbackToContext) {
+    return locate(
+        unitsJson, context, value, precise, DEFAULT_VALUE_COVERAGE, fallbackToContext);
   }
 
   /** Locate one context/value with an explicit value-coverage threshold. */
   public static String locate(
       String unitsJson, String context, String value, boolean precise, double valueCoverage) {
+    return locate(unitsJson, context, value, precise, valueCoverage, true);
+  }
+
+  /** Locate one context/value with explicit value coverage and fallback switch. */
+  public static String locate(
+      String unitsJson,
+      String context,
+      String value,
+      boolean precise,
+      double valueCoverage,
+      boolean fallbackToContext) {
     List<TextUnit> units = parseUnits(unitsJson);
     Prepared prepared = prepareUnits(units);
-    List<Match> matches = locateWithCoverage(prepared, context, value, precise, valueCoverage);
+    List<Match> matches =
+        locateWithCoverage(prepared, context, value, precise, valueCoverage, fallbackToContext);
     StringBuilder out = new StringBuilder();
     out.append('[');
     for (int i = 0; i < matches.size(); i++) {
@@ -448,7 +497,8 @@ public final class Locator {
     return out.toString();
   }
 
-  private record Query(String context, String value, boolean precise, double valueCoverage) {}
+  private record Query(
+      String context, String value, boolean precise, double valueCoverage, boolean fallbackToContext) {}
 
   private record QueryResult(String context, String value, List<Match> matches) {}
 
@@ -461,7 +511,13 @@ public final class Locator {
     List<QueryResult> results = new ArrayList<>(queries.size());
     for (Query q : queries) {
       List<Match> matches =
-          locateWithCoverage(prepared, q.context(), q.value(), q.precise(), q.valueCoverage());
+          locateWithCoverage(
+              prepared,
+              q.context(),
+              q.value(),
+              q.precise(),
+              q.valueCoverage(),
+              q.fallbackToContext());
       results.add(new QueryResult(q.context(), q.value(), matches));
     }
 
@@ -524,7 +580,15 @@ public final class Locator {
         }
         valueCoverage = cn.doubleValue();
       }
-      out.add(new Query(context, value, precise, valueCoverage));
+      boolean fallbackToContext = true;
+      if (node.has("fallback_to_context")) {
+        JsonNode fn = node.get("fallback_to_context");
+        if (!fn.isBoolean()) {
+          throw new IllegalArgumentException("field `fallback_to_context` must be a boolean");
+        }
+        fallbackToContext = fn.booleanValue();
+      }
+      out.add(new Query(context, value, precise, valueCoverage, fallbackToContext));
     }
     return out;
   }

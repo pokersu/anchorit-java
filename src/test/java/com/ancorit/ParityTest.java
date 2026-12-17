@@ -219,6 +219,59 @@ class ParityTest {
   }
 
   @Test
+  void fallbackToContextParity() throws Exception {
+    String units =
+        """
+        [
+          {"text":"alpha beta gamma","kind":"offset","offset_start":0,"offset_end":16,"source_index":0},
+          {"text":" delta epsilon","kind":"offset","offset_start":16,"offset_end":30,"source_index":1}
+        ]""";
+    String context = "alpha beta gamma delta epsilon";
+
+    for (boolean precise : new boolean[] {true, false}) {
+      for (boolean fallback : new boolean[] {true, false}) {
+        JsonNode java = MAPPER.readTree(Locator.locate(units, context, "zzzzzz", precise, fallback));
+        JsonNode ffi = MAPPER.readTree(NativeAncorit.locate(units, context, "zzzzzz", precise, fallback));
+        assertEquals(ffi, java, "fallback parity mismatch precise=" + precise + " fallback=" + fallback);
+        JsonNode javaCov =
+            MAPPER.readTree(Locator.locate(units, context, "zzzzzz", precise, 0.8, fallback));
+        JsonNode ffiCov =
+            MAPPER.readTree(NativeAncorit.locate(units, context, "zzzzzz", precise, 0.8, fallback));
+        assertEquals(ffiCov, javaCov, "fallback+coverage parity mismatch precise=" + precise + " fallback=" + fallback);
+      }
+    }
+
+    // Value uncertain: fallback=true → context block-level matches; false → empty.
+    assertEquals(2, MAPPER.readTree(Locator.locate(units, context, "zzzzzz", true, true)).size());
+    assertEquals(0, MAPPER.readTree(Locator.locate(units, context, "zzzzzz", true, false)).size());
+    assertEquals(2, MAPPER.readTree(NativeAncorit.locate(units, context, "zzzzzz", true, true)).size());
+    assertEquals(0, MAPPER.readTree(NativeAncorit.locate(units, context, "zzzzzz", true, false)).size());
+
+    // Value certain: both flags return the same refined match.
+    JsonNode a = MAPPER.readTree(Locator.locate(units, context, "delta", true, true));
+    JsonNode b = MAPPER.readTree(Locator.locate(units, context, "delta", true, false));
+    assertEquals(a, b);
+    assertEquals(1, a.size());
+
+    // Batch: fallback_to_context omitted defaults to true; explicit false returns empty matches.
+    String queries =
+        """
+        [
+          {"context":"alpha beta gamma delta epsilon","value":"zzzzzz","precise":true},
+          {"context":"alpha beta gamma delta epsilon","value":"zzzzzz","precise":true,"fallback_to_context":true},
+          {"context":"alpha beta gamma delta epsilon","value":"zzzzzz","precise":true,"fallback_to_context":false},
+          {"context":"alpha beta gamma delta epsilon","value":"delta","precise":true,"fallback_to_context":false}
+        ]""";
+    JsonNode javaMany = MAPPER.readTree(Locator.locateMany(units, queries));
+    JsonNode ffiMany = MAPPER.readTree(NativeAncorit.locateMany(units, queries));
+    assertEquals(ffiMany, javaMany);
+    assertEquals(2, javaMany.get(0).path("matches").size());
+    assertEquals(2, javaMany.get(1).path("matches").size());
+    assertEquals(0, javaMany.get(2).path("matches").size());
+    assertEquals(1, javaMany.get(3).path("matches").size());
+  }
+
+  @Test
   void errorParity() {
     String badUnits = "{\"not\":\"an array\"}";
     assertThrows(IllegalArgumentException.class, () -> NativeAncorit.locate(badUnits, "a", "b", true));
