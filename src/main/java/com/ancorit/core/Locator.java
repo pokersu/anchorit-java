@@ -232,16 +232,22 @@ public final class Locator {
       return null;
     }
 
-    // 第 1 层：原文完整相等（trim 两端空白 + lowercase，保留负号/小数点/千分位）。
+    // 第 1 层：原文完整相等（唯一命中才算精确）。
     List<Match> raw = rawExactUnits(prepared, start, end, value);
-    if (!raw.isEmpty()) {
+    if (raw.size() == 1) {
       return raw;
     }
+    if (raw.size() > 1) {
+      return null; // 歧义：value 在 context 内多次独立出现，交给 fallback。
+    }
 
-    // 第 2 层：归一化完整匹配（整串相等优先）。
+    // 第 2 层：归一化完整匹配（唯一命中才算精确）。
     List<Match> exact = exactValueUnits(prepared, start, end, value, v);
-    if (!exact.isEmpty()) {
+    if (exact.size() == 1) {
       return exact;
+    }
+    if (exact.size() > 1) {
+      return null; // 歧义。
     }
 
     int vStart = start + valAln.aStart();
