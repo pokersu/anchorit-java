@@ -42,7 +42,6 @@ public final class NativeAncorit {
   private static final MethodHandle ANNOTATE;
   private static final MethodHandle LOCATE;
   private static final MethodHandle LOCATE_MANY;
-  private static final MethodHandle LOCATE_WITH_COVERAGE;
   private static final MethodHandle FREE;
 
   static {
@@ -50,7 +49,6 @@ public final class NativeAncorit {
     MethodHandle annotate = null;
     MethodHandle locate = null;
     MethodHandle locateMany = null;
-    MethodHandle locateWithCoverage = null;
     MethodHandle free = null;
 
     if (nativeOk) {
@@ -66,28 +64,11 @@ public final class NativeAncorit {
         locate =
             linker.downcallHandle(
                 lib.find("ancorit_locate").orElseThrow(),
-                FunctionDescriptor.of(
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.JAVA_BYTE,
-                    ValueLayout.JAVA_BYTE));
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         locateMany =
             linker.downcallHandle(
                 lib.find("ancorit_locate_many").orElseThrow(),
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        locateWithCoverage =
-            linker.downcallHandle(
-                lib.find("ancorit_locate_with_coverage").orElseThrow(),
-                FunctionDescriptor.of(
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS,
-                    ValueLayout.JAVA_BYTE,
-                    ValueLayout.JAVA_DOUBLE,
-                    ValueLayout.JAVA_BYTE));
         free =
             linker.downcallHandle(
                 lib.find("ancorit_free").orElseThrow(),
@@ -97,7 +78,6 @@ public final class NativeAncorit {
         annotate = null;
         locate = null;
         locateMany = null;
-        locateWithCoverage = null;
         free = null;
       }
     }
@@ -106,7 +86,6 @@ public final class NativeAncorit {
     ANNOTATE = annotate;
     LOCATE = locate;
     LOCATE_MANY = locateMany;
-    LOCATE_WITH_COVERAGE = locateWithCoverage;
     FREE = free;
   }
 
@@ -189,12 +168,10 @@ public final class NativeAncorit {
     }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
-      MemorySegment ctx = arena.allocateUtf8String(context);
-      MemorySegment val = arena.allocateUtf8String(value);
-      byte p = (byte) (precise ? 1 : 0);
-      byte f = (byte) (fallbackToContext ? 1 : 0);
+      MemorySegment query = arena.allocateUtf8String(
+          queryJson(context, value, precise, Locator.DEFAULT_VALUE_COVERAGE, fallbackToContext));
 
-      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, ctx, val, p, f);
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, query);
       if (result.address() == 0) {
         throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
       }
@@ -240,15 +217,12 @@ public final class NativeAncorit {
     }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment units = arena.allocateUtf8String(unitsJson);
-      MemorySegment ctx = arena.allocateUtf8String(context);
-      MemorySegment val = arena.allocateUtf8String(value);
-      byte p = (byte) (precise ? 1 : 0);
-      byte f = (byte) (fallbackToContext ? 1 : 0);
+      MemorySegment query = arena.allocateUtf8String(
+          queryJson(context, value, precise, valueCoverage, fallbackToContext));
 
-      MemorySegment result =
-          (MemorySegment) LOCATE_WITH_COVERAGE.invokeExact(units, ctx, val, p, valueCoverage, f);
+      MemorySegment result = (MemorySegment) LOCATE.invokeExact(units, query);
       if (result.address() == 0) {
-        throw new IllegalArgumentException("ancorit_locate_with_coverage failed (bad units JSON?)");
+        throw new IllegalArgumentException("ancorit_locate failed (bad units JSON?)");
       }
       try {
         return result.reinterpret(MAX_RESULT_BYTES).getUtf8String(0);
@@ -329,6 +303,17 @@ public final class NativeAncorit {
     }
     out.append('"');
     return out.toString();
+  }
+
+  /** Build the query JSON object for {@code ancorit_locate(units, query_json)}. */
+  private static String queryJson(
+      String context, String value, boolean precise, double valueCoverage, boolean fallbackToContext) {
+    return "{\"context\":" + jsonString(context)
+        + ",\"value\":" + jsonString(value)
+        + ",\"precise\":" + precise
+        + ",\"value_coverage\":" + valueCoverage
+        + ",\"fallback_to_context\":" + fallbackToContext
+        + "}";
   }
 
   private static String javaAnnotate(String markdown, String unitsJson) {

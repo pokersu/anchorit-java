@@ -200,82 +200,144 @@ public final class Locator {
     double ctxCoverage = roundCoverage(aln.score() / (double) Math.max(q.len(), 1));
 
     if (precise && !v.isEmpty()) {
-      Seq ctxSlice = prepared.full.slice(start, end);
-      if (!ctxSlice.isEmpty()) {
-        Alignment valAln = Seq.localAlign(ctxSlice, v, false, GAP_OPEN, GAP_EXTEND);
-        double valCoverage = valAln.score() / (double) Math.max(v.len(), 1);
-        if (valCoverage >= valueCoverage) {
-          int vStart = start + valAln.aStart();
-          int vEnd = start + valAln.aEnd();
-          double cov = roundCoverage(valCoverage);
-
-          List<Match> result = new ArrayList<>();
-          for (NormUnit nu : prepared.units) {
-            if (nu.seq.isEmpty() || nu.fullStart >= nu.fullEnd) {
-              continue;
-            }
-            if (nu.fullStart < vEnd && nu.fullEnd > vStart) {
-              Location location = nu.unit.location();
-              // Offset value-level refinement.
-              if (location instanceof OffsetLocation) {
-                int cs = Math.max(vStart, nu.fullStart) - nu.fullStart;
-                int ce = Math.min(vEnd, nu.fullEnd) - nu.fullStart;
-                if (cs < ce) {
-                  long bs = nu.sourceMap[cs];
-                  long be = nu.sourceMap[ce];
-                  location =
-                      new OffsetLocation(
-                          Utf8.charCountPrefixAtByteOffset(nu.unit.text(), bs),
-                          Utf8.charCountPrefixAtByteOffset(nu.unit.text(), be));
-                }
-              }
-              result.add(
-                  new Match(location, nu.unit.sourceIndex(), nu.unit.text(), valAln.score(), cov));
-            }
-          }
-
-          // Single-unit hit: refine bbox by character-proportional sub-box.
-          if (result.size() == 1) {
-            for (NormUnit nu : prepared.units) {
-              if (!nu.seq.isEmpty() && nu.fullStart < vEnd && nu.fullEnd > vStart) {
-                Alignment unitAln =
-                    Seq.localAlign(nu.seq, v, false, GAP_OPEN, GAP_EXTEND);
-                BBoxLocation box = estimateBbox(nu.unit.location(), nu.seq.len(), unitAln);
-                if (box != null) {
-                  Match m = result.get(0);
-                  result.set(0, new Match(box, m.sourceIndex(), m.text(), m.score(), m.coverage()));
-                }
-                break;
-              }
-            }
-          }
-
-          if (!result.isEmpty()) {
-            return result;
-          }
-        }
+      List<Match> valueMatches = locateValue(prepared, start, end, value, v, valueCoverage);
+      if (valueMatches != null) {
+        return valueMatches;
       }
-      // Value 未达覆盖率阈值 / 无命中：value 不确定。
+      // value 未达覆盖率阈值 / 无命中。
       if (!fallbackToContext) {
         return List.of();
       }
       // fallback_to_context=true：退化为块级。
     }
 
-    // Block-level: return all units covered by context.
-    List<Match> result = new ArrayList<>();
+    return buildBlockMatches(prepared, start, end, aln.score(), ctxCoverage);
+  }
+
+  /** Rust {@code locate_value}: 在 context 覆盖区间内定位 value，未命中返回 null。 */
+  private static List<Match> locateValue(
+      Prepared prepared,
+      int start,
+      int end,
+      String value,
+      Seq v,
+      double valueCoverage) {
+    Seq ctxSlice = prepared.full.slice(start, end);
+    if (ctxSlice.isEmpty()) {
+      return null;
+    }
+    Alignment valAln = Seq.localAlign(ctxSlice, v, false, GAP_OPEN, GAP_EXTEND);
+    double valCoverage = valAln.score() / (double) Math.max(v.len(), 1);
+    if (valCoverage < valueCoverage) {
+      return null;
+    }
+
+    // 整串相等优先：避免靠后 tie 把短 value 锚到「以 value 开头」的相邻字段。
+    List<Match> exact = exactValueUnits(prepared, start, end, value, v);
+    if (!exact.isEmpty()) {
+      return exact;
+    }
+
+    int vStart = start + valAln.aStart();
+    int vEnd = start + valAln.aEnd();
+    double cov = roundCoverage(valCoverage);
+    List<Match> matches = buildValueMatches(prepared, vStart, vEnd, v, valAln.score(), cov);
+    return matches.isEmpty() ? null : matches;
+  }
+
+  /** Rust {@code overlapping_units}: 与 full 区间重叠的非空 unit。 */
+  private static List<NormUnit> overlappingUnits(Prepared prepared, int start, int end) {
+    List<NormUnit> out = new ArrayList<>();
     for (NormUnit nu : prepared.units) {
-      if (nu.seq.isEmpty() || nu.fullStart >= nu.fullEnd) {
-        continue;
+      if (!nu.seq.isEmpty() && nu.fullStart < end && nu.fullEnd > start) {
+        out.add(nu);
       }
-      if (nu.fullStart < end && nu.fullEnd > start) {
+    }
+    return out;
+  }
+
+  /** Rust {@code eq_ignoring_leading_space}: 剥掉前导空格后是否相等。 */
+  private static boolean eqIgnoringLeadingSpace(Seq a, Seq b) {
+    int s = 0;
+    while (s < a.len() && a.isSpace(s)) {
+      s++;
+    }
+    return a.slice(s, a.len()).equals(b);
+  }
+
+  /** Rust {@code build_value_matches}: 产出 value 区间覆盖的所有 unit 的 Match。 */
+  private static List<Match> buildValueMatches(
+      Prepared prepared,
+      int vStart,
+      int vEnd,
+      Seq valueSeq,
+      int score,
+      double coverage) {
+    List<Match> result = new ArrayList<>();
+    for (NormUnit nu : overlappingUnits(prepared, vStart, vEnd)) {
+      Location location = nu.unit.location();
+      // Offset value-level refinement.
+      if (location instanceof OffsetLocation) {
+        int cs = Math.max(vStart, nu.fullStart) - nu.fullStart;
+        int ce = Math.min(vEnd, nu.fullEnd) - nu.fullStart;
+        if (cs < ce) {
+          long bs = nu.sourceMap[cs];
+          long be = nu.sourceMap[ce];
+          location =
+              new OffsetLocation(
+                  Utf8.charCountPrefixAtByteOffset(nu.unit.text(), bs),
+                  Utf8.charCountPrefixAtByteOffset(nu.unit.text(), be));
+        }
+      }
+      result.add(new Match(location, nu.unit.sourceIndex(), nu.unit.text(), score, coverage));
+    }
+
+    // 单 unit 命中时，把 bbox 细化为 value 的子框。
+    if (result.size() == 1) {
+      NormUnit nu = overlappingUnits(prepared, vStart, vEnd).get(0);
+      Alignment unitAln = Seq.localAlign(nu.seq, valueSeq, false, GAP_OPEN, GAP_EXTEND);
+      BBoxLocation box = estimateBbox(nu.unit.location(), nu.seq.len(), unitAln);
+      if (box != null) {
+        Match m = result.get(0);
+        result.set(0, new Match(box, m.sourceIndex(), m.text(), m.score(), m.coverage()));
+      }
+    }
+    return result;
+  }
+
+  /** Rust {@code build_block_matches}: 产出 context 区间覆盖的所有 unit 的块级 Match。 */
+  private static List<Match> buildBlockMatches(
+      Prepared prepared, int start, int end, int score, double coverage) {
+    List<Match> result = new ArrayList<>();
+    for (NormUnit nu : overlappingUnits(prepared, start, end)) {
+      result.add(
+          new Match(
+              nu.unit.location(), nu.unit.sourceIndex(), nu.unit.text(), score, coverage));
+    }
+    return result;
+  }
+
+  /**
+   * Rust {@code exact_value_units}: 在 context 覆盖范围内找归一化整串 == value
+   * 的 unit（整串相等优先）。value 原文以 fold-to-space 字符开头（负数/货币符号）
+   * 时，剥掉 unit 的前导 synthetic 空格再比较；否则严格相等。
+   */
+  private static List<Match> exactValueUnits(
+      Prepared prepared, int start, int end, String value, Seq valueSeq) {
+    boolean leadingFold =
+        !value.isEmpty() && TextNormalizer.foldsToSpace(value.codePointAt(0));
+    List<Match> result = new ArrayList<>();
+    for (NormUnit nu : overlappingUnits(prepared, start, end)) {
+      boolean exact =
+          leadingFold ? eqIgnoringLeadingSpace(nu.seq, valueSeq) : nu.seq.equals(valueSeq);
+      if (exact) {
         result.add(
             new Match(
                 nu.unit.location(),
                 nu.unit.sourceIndex(),
                 nu.unit.text(),
-                aln.score(),
-                ctxCoverage));
+                valueSeq.len(),
+                1.0));
       }
     }
     return result;
