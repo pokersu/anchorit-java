@@ -232,7 +232,13 @@ public final class Locator {
       return null;
     }
 
-    // 整串相等优先：避免靠后 tie 把短 value 锚到「以 value 开头」的相邻字段。
+    // 第 1 层：原文完整相等（trim 两端空白 + lowercase，保留负号/小数点/千分位）。
+    List<Match> raw = rawExactUnits(prepared, start, end, value);
+    if (!raw.isEmpty()) {
+      return raw;
+    }
+
+    // 第 2 层：归一化完整匹配（整串相等优先）。
     List<Match> exact = exactValueUnits(prepared, start, end, value, v);
     if (!exact.isEmpty()) {
       return exact;
@@ -254,6 +260,56 @@ public final class Locator {
       }
     }
     return out;
+  }
+
+  /** Rust {@code raw_exact_units}: 原文完整相等（trim 两端空白 + ASCII lowercase，保留标点）。 */
+  private static List<Match> rawExactUnits(
+      Prepared prepared, int start, int end, String value) {
+    String target = asciiLower(value.trim());
+    if (target.isEmpty()) {
+      return List.of();
+    }
+    List<Match> result = new ArrayList<>();
+    for (NormUnit nu : overlappingUnits(prepared, start, end)) {
+      String text = nu.unit.text();
+      String trimmed = text.trim();
+      if (!asciiLower(trimmed).equals(target)) {
+        continue;
+      }
+      // value 在 unit 原文中的 code point 区间（剥离两端空白）。
+      int lead = text.indexOf(trimmed);
+      int leadChars = text.codePointCount(0, lead);
+      int valChars = trimmed.codePointCount(0, trimmed.length());
+
+      Location location = nu.unit.location();
+      if (location instanceof OffsetLocation) {
+        location = new OffsetLocation(leadChars, (long) leadChars + valChars);
+      } else if (location instanceof BBoxLocation b) {
+        double total = Math.max(text.codePointCount(0, text.length()), 1);
+        double s = leadChars / total;
+        double e = (leadChars + valChars) / total;
+        double width = (double) b.right() - b.left();
+        double l = b.left();
+        location =
+            new BBoxLocation(
+                b.top(),
+                TextNormalizer.rustRoundToInt(l + s * width),
+                b.bottom(),
+                TextNormalizer.rustRoundToInt(l + e * width));
+      }
+      result.add(new Match(location, nu.unit.sourceIndex(), text, valChars, 1.0));
+    }
+    return result;
+  }
+
+  /** ASCII lowercase（对应 Rust to_ascii_lowercase：A-Z → a-z，其余不变）。 */
+  private static String asciiLower(String s) {
+    StringBuilder out = new StringBuilder(s.length());
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      out.append(c >= 'A' && c <= 'Z' ? (char) (c + 32) : c);
+    }
+    return out.toString();
   }
 
   /** Rust {@code eq_ignoring_leading_space}: 剥掉前导空格后是否相等。 */
